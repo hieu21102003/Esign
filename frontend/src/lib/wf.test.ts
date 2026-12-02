@@ -27,6 +27,11 @@ describe("W7 router & URL query persistence", () => {
     expect(parseRoute("/workflows/12")).toEqual({ kind: "workflow_board", workflowId: 12 });
     expect(parseRoute("/workflows/12/archive")).toEqual({ kind: "workflow_archive", workflowId: 12 });
     expect(parseRoute("/tasks/99")).toEqual({ kind: "task_detail", taskId: 99 });
+    expect(parseRoute("/leave")).toEqual({ kind: "leave_list" });
+    expect(parseRoute("/leave/")).toEqual({ kind: "leave_list" });
+    expect(parseRoute("/leave/new")).toEqual({ kind: "leave_new" });
+    expect(parseRoute("/leave/42")).toEqual({ kind: "leave_detail", requestId: 42 });
+    expect(parseRoute("/leave/42/edit")).toEqual({ kind: "leave_edit", requestId: 42 });
   });
 
   it("serializes, parses and counts active jobs filters", () => {

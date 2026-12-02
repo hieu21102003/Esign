@@ -18,6 +18,7 @@ from starlette.concurrency import run_in_threadpool
 from .audit import audit, audit_event_out
 from .deps import Ctx, get_db, rate_limit, require_admin, require_mfa
 from .html_sanitize import MAX_HTML_LEN, sanitize_html
+from .leave import get_leave_version_for_task
 from .models import (
     AuditLog,
     Document,
@@ -505,8 +506,10 @@ def _task_detail(db, task: Task, viewer: User, now: datetime) -> dict:
     activity = [audit_event_out(a) for a in db.scalars(
         select(AuditLog).where(act_cond).order_by(AuditLog.id).limit(500)
     )]
+    leave_ver = get_leave_version_for_task(db, task.id)
     return {
         "id": task.id,
+        "leave_request_id": leave_ver.request_id if leave_ver is not None else None,
         "workflow": {"id": wf.id, "name": wf.name, "slug": wf.slug, "visibility": wf.visibility, "status": wf.status},
         "title": task.title, "labels": list(task.labels or []), "description_html": task.description_html or "",
         "custom_values": values,
@@ -1053,7 +1056,7 @@ def delete_workflow_role(workflow_id: int, user_id: int, role: str, ctx: Ctx = D
 
 
 @router.post("/workflows/{workflow_id}/failure-reasons", status_code=201)
-def post_failure_reason(workflow_id: int, body: ReasonCreateIn, ctx: Ctx = Depends(require_mfa), db=Depends(get_db)):
+def post_failure_reason(workflow_id: int, body: ReasonIn, ctx: Ctx = Depends(require_mfa), db=Depends(get_db)):
     wf = _require_wf_admin(db, ctx.user, workflow_id)
     max_ord = db.scalar(select(func.max(WorkflowFailureReason.order)).where(WorkflowFailureReason.workflow_id == wf.id)) or 0
     row = WorkflowFailureReason(
@@ -1499,9 +1502,12 @@ def verify_task_document(
 def sign_task_document(
     task_id: int, body: DocumentSignIn, request: Request, ctx: Ctx = Depends(require_mfa), db=Depends(get_db)
 ):
+    from .leave import apply_leave_sign_slot_override
+
     task = get_visible_task(db, ctx.user, task_id)
     if not task.document_id:
         raise HTTPException(409, "Công việc chưa đính kèm tài liệu")
+    body = apply_leave_sign_slot_override(db, task, body)
     return sign_document(task.document_id, body, request, ctx, db)
 
 
@@ -1525,8 +1531,10 @@ def cancel_task_route(
     fr_id = body.failure_reason_id if body else None
     now = _now(request)
     with task_lock(task_id):
+        from .leave import enforce_leave_cancel_blocked
         task = get_visible_task(db, ctx.user, task_id)
         _require_task_privilege(db, ctx.user, task)
+        enforce_leave_cancel_blocked(db, task)
         jobs = cancel_task(db, st, task, ctx.user, reason, now, ctx.ip, failure_reason_id=fr_id)
         db.commit()
     dispatch_emails(st, jobs)
@@ -1601,9 +1609,16 @@ def post_todo_fail(todo_id: int, body: TodoFailIn, request: Request, ctx: Ctx = 
         task = db.get(Task, pre_task_id)
         return _task_detail(db, task, ctx.user, _now(request))
     with task_lock(pre_task_id):
+        from .leave import enforce_leave_fail_rules, sync_leave_version_after_fail
+        from .wf_engine import check_todo_actionable
         todo, task = _lock_todo_and_task(db, todo_id)
+        check_todo_actionable(db, ctx.user, todo, task)
+        enforce_leave_fail_rules(db, task, body.failure_reason_id)
         now = _now(request)
         jobs = fail_todo(db, st, todo, task, ctx.user, body.failure_reason_id, note, now, ctx.ip)
+        sync_leave_version_after_fail(
+            db, task, body.failure_reason_id, actor=ctx.user, ip=ctx.ip, note=note or ""
+        )
         db.commit()
     dispatch_emails(st, jobs)
     return _task_detail(db, task, ctx.user, now)

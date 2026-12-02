@@ -267,5 +267,4 @@ services:
       web: {condition: service_healthy}
       caddy: {condition: service_healthy}
       tsa: {condition: service_healthy}
-      ca: {condition: service_healthy}
     command: ["bash", "./run_tests.sh"]

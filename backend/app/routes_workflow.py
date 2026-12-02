@@ -650,6 +650,8 @@ def sign_document(
                 )
                 if in_stage is None:
                     raise HTTPException(403, "Chỉ thành viên bước ký (stage_members) mới được ký tài liệu này")
+                from .leave import apply_leave_sign_slot_override
+                body = apply_leave_sign_slot_override(db, linked_task, body)
 
             if step.status != "active":
                 raise HTTPException(409, "Bước hiện tại đã hoàn tất, không thể ký thêm")
@@ -945,10 +947,6 @@ def reject_document(
             linked_task = db.scalar(select(Task).where(Task.document_id == doc_id).with_for_update())
             linked_todo = None
             if linked_task is not None:
-                if body.failure_reason_id is None:
-                    raise HTTPException(
-                        400, "Bắt buộc chọn lý do thất bại (failure_reason_id) thuộc quy trình khi từ chối ký"
-                    )
                 if linked_task.archived_at is not None or linked_task.status != "processing":
                     raise HTTPException(409, "Công việc gắn với tài liệu không còn ở trạng thái đang xử lý")
                 if step.task_id != linked_task.id:
@@ -982,6 +980,12 @@ def reject_document(
                 )
                 if linked_todo is None:
                     raise HTTPException(403, "Bạn không có việc cần làm đang mở ở bước ký này")
+                from .leave import enforce_leave_fail_rules
+                enforce_leave_fail_rules(db, linked_task, body.failure_reason_id)
+                if body.failure_reason_id is None:
+                    raise HTTPException(
+                        400, "Bắt buộc chọn lý do thất bại (failure_reason_id) thuộc quy trình khi từ chối ký"
+                    )
 
             _, now = now_from_request(request)
             me.status = "rejected"
@@ -1008,9 +1012,13 @@ def reject_document(
                 commit=False,
             )
             if linked_task is not None and linked_todo is not None:
+                from .leave import sync_leave_version_after_fail
                 email_jobs = fail_todo(
                     db, st, linked_todo, linked_task, actor, body.failure_reason_id, body.reason,
                     now, ip, sync_document=False,
+                )
+                sync_leave_version_after_fail(
+                    db, linked_task, body.failure_reason_id, actor=actor, ip=ip, note=body.reason
                 )
             else:
                 recipients = _stakeholder_ids(db, doc, include_active_step=True) - {uid}
@@ -1052,7 +1060,10 @@ def cancel_document(
         doc = db.scalar(select(Document).where(Document.id == doc_id).with_for_update())
         if actor is None or doc is None or not _can_view_document(db, doc, actor):
             raise HTTPException(404, "Không tìm thấy tài liệu")
-        if _linked_task(db, doc.id) is not None:
+        linked = _linked_task(db, doc.id)
+        if linked is not None:
+            from .leave import enforce_leave_cancel_blocked
+            enforce_leave_cancel_blocked(db, linked)
             raise HTTPException(409, "Tài liệu đang gắn với quy trình công việc; hãy hủy qua API công việc")
         if doc.creator_id != uid and actor.role != "admin":
             raise HTTPException(403, "Chỉ người tạo tài liệu hoặc quản trị viên mới có thể hủy luồng")

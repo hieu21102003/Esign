@@ -1,0 +1,5 @@
+Noto Sans (NotoSans-Regular.ttf, NotoSans-Italic.ttf, NotoSans-Bold.ttf, NotoSans-BoldItalic.ttf)
+
+- Upstream source: Google Noto Fonts (https://github.com/googlei18n/noto-fonts)
+- Extracted from: Debian bookworm package `fonts-noto-core` inside local image `esign-converter:latest` (`/usr/share/fonts/truetype/noto/`)
+- License: SIL Open Font License, Version 1.1 (OFL-1.1)

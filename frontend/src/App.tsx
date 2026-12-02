@@ -8,6 +8,9 @@ import { OnboardingWizard } from "./components/OnboardingWizard";
 import { SignWorkspace } from "./components/SignWorkspace";
 import { VerifyView } from "./components/VerifyView";
 import { WorkflowView } from "./components/WorkflowView";
+import { LeaveDetailView } from "./components/leave/LeaveDetailView";
+import { LeaveFormView } from "./components/leave/LeaveFormView";
+import { LeaveListView } from "./components/leave/LeaveListView";
 import { JobsView } from "./components/wf/JobsView";
 import { TaskDetailView } from "./components/wf/TaskDetailView";
 import { TodosView } from "./components/wf/TodosView";
@@ -16,6 +19,7 @@ import { WorkflowBuilderView } from "./components/wf/WorkflowBuilderView";
 import { WorkflowPeopleView } from "./components/wf/WorkflowPeopleView";
 import { WorkflowsListView } from "./components/wf/WorkflowsListView";
 import { apiJson, setCsrfToken, type MeResponse, type StoredFile } from "./lib/api";
+import { fetchLeaveRequestByTask } from "./lib/leaveApi";
 import { navigateTo, parseRoute, type AppRoute } from "./lib/router";
 import { useVisibilityPolling } from "./lib/usePolling";
 import type { WfSummary, WfTemplate } from "./lib/wfApi";
@@ -42,6 +46,8 @@ export function App() {
   const [sidebarWorkflows, setSidebarWorkflows] = useState<WfSummary[]>([]);
   const [pendingTemplate, setPendingTemplate] = useState<WfTemplate | null>(null);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [leaveDirty, setLeaveDirty] = useState(false);
+  const [justSubmittedLeaveId, setJustSubmittedLeaveId] = useState<number | null>(null);
 
   const refreshMe = useCallback(async () => {
     try {
@@ -104,19 +110,41 @@ export function App() {
     }
   }, [authed, pendingUrlDocId]);
 
-  function goPath(path: string) {
-    navigateTo(path);
+  function confirmLeaveNavigation(): boolean {
+    if (leaveDirty && (route.kind === "leave_new" || route.kind === "leave_edit")) {
+      const ok = window.confirm(
+        "Bạn có thay đổi chưa lưu trong đơn nghỉ phép. Bạn có chắc muốn rời trang? / Leave without saving changes?",
+      );
+      if (!ok) return false;
+      setLeaveDirty(false);
+    }
+    return true;
+  }
+
+  function goPath(path: string, replace = false, skipDirtyCheck = false) {
+    if (!skipDirtyCheck && !confirmLeaveNavigation()) return;
+    navigateTo(path, replace);
     setRoute(parseRoute(path.split("?")[0]));
     setMobileNavOpen(false);
   }
 
   function switchLegacyTab(next: LegacyTab) {
+    if (!confirmLeaveNavigation()) return;
     if (typeof window !== "undefined" && window.location.pathname !== "/") {
       navigateTo("/", true);
     }
     setRoute({ kind: "legacy" });
     setTab(next);
     setMobileNavOpen(false);
+  }
+
+  async function openTaskOrLeave(taskId: number) {
+    try {
+      const res = await fetchLeaveRequestByTask(taskId);
+      goPath(`/leave/${res.request_id}`);
+    } catch {
+      goPath(`/tasks/${taskId}`);
+    }
   }
 
   async function handleLogout() {
@@ -143,6 +171,11 @@ export function App() {
   }
 
   const isLegacy = route.kind === "legacy";
+  const isLeave =
+    route.kind === "leave_list" ||
+    route.kind === "leave_new" ||
+    route.kind === "leave_detail" ||
+    route.kind === "leave_edit";
 
   return (
     <div className="app-shell">
@@ -200,6 +233,17 @@ export function App() {
             </button>
             <button
               type="button"
+              className={`btn small ${isLeave ? "primary" : "ghost"}`}
+              onClick={() => {
+                setJustSubmittedLeaveId(null);
+                goPath("/leave");
+              }}
+              data-testid="tab-leave"
+            >
+              Nghỉ phép / Leave
+            </button>
+            <button
+              type="button"
               className={`btn small ${isLegacy && tab === "account" ? "primary" : "ghost"}`}
               onClick={() => switchLegacyTab("account")}
               data-testid="tab-account"
@@ -223,12 +267,13 @@ export function App() {
           <NotificationBell
             refreshSignal={notifTick}
             onOpenDocument={(docId) => {
+              if (!confirmLeaveNavigation()) return;
               navigateTo("/", true);
               setRoute({ kind: "legacy" });
               setOpenWorkflowDocId(docId);
               setTab("workflow");
             }}
-            onOpenTask={(tid) => goPath(`/tasks/${tid}`)}
+            onOpenTask={(tid) => openTaskOrLeave(tid)}
           />
           <span className="muted" data-testid="topbar-user-info">
             {me.display_name || me.username}
@@ -251,6 +296,17 @@ export function App() {
         <aside className={`wf-sidebar ${mobileNavOpen ? "open" : ""}`} data-testid="wf-sidebar">
           <div className="wf-sidebar-group">
             <div className="wf-sidebar-title">Quy trình</div>
+            <button
+              type="button"
+              className={`wf-nav-link ${isLeave ? "active" : ""}`}
+              onClick={() => {
+                setJustSubmittedLeaveId(null);
+                goPath("/leave");
+              }}
+              data-testid="nav-leave"
+            >
+              Nghỉ phép / Leave
+            </button>
             <button
               type="button"
               className={`wf-nav-link ${route.kind === "jobs" ? "active" : ""}`}
@@ -374,11 +430,66 @@ export function App() {
               onWorkflowsChanged={loadSidebarWorkflows}
             />
           )}
+          {route.kind === "leave_list" && (
+            <LeaveListView
+              onOpenRequest={(reqId) => {
+                setJustSubmittedLeaveId(null);
+                goPath(`/leave/${reqId}`);
+              }}
+              onCreateNew={() => {
+                setJustSubmittedLeaveId(null);
+                goPath("/leave/new");
+              }}
+            />
+          )}
+          {route.kind === "leave_new" && (
+            <LeaveFormView
+              me={me}
+              onBack={() => goPath("/leave")}
+              onSavedDraft={(reqId) => goPath(`/leave/${reqId}/edit`, true, true)}
+              onSubmitted={(reqId) => {
+                setJustSubmittedLeaveId(reqId);
+                setNotifTick((n) => n + 1);
+                goPath(`/leave/${reqId}`, false, true);
+              }}
+              onDirtyChange={setLeaveDirty}
+            />
+          )}
+          {route.kind === "leave_edit" && (
+            <LeaveFormView
+              me={me}
+              requestId={route.requestId}
+              onBack={() => goPath(`/leave/${route.requestId}`)}
+              onSavedDraft={(reqId) => goPath(`/leave/${reqId}/edit`, true, true)}
+              onSubmitted={(reqId) => {
+                setJustSubmittedLeaveId(reqId);
+                setNotifTick((n) => n + 1);
+                goPath(`/leave/${reqId}`, false, true);
+              }}
+              onDirtyChange={setLeaveDirty}
+            />
+          )}
+          {route.kind === "leave_detail" && (
+            <LeaveDetailView
+              me={me}
+              requestId={route.requestId}
+              justSubmitted={justSubmittedLeaveId === route.requestId}
+              onBack={() => {
+                setJustSubmittedLeaveId(null);
+                goPath("/leave");
+              }}
+              onOpenEdit={(reqId) => goPath(`/leave/${reqId}/edit`)}
+              onGoAccount={() => switchLegacyTab("account")}
+              onRefreshMe={refreshMe}
+              onNotifyRefresh={() => setNotifTick((n) => n + 1)}
+            />
+          )}
           {route.kind === "task_detail" && (
             <TaskDetailView
               me={me}
               taskId={route.taskId}
               onOpenWorkflow={(wid) => goPath(`/workflows/${wid}`)}
+              onOpenLeaveRequest={(reqId) => goPath(`/leave/${reqId}`, true, true)}
               onGoAccount={() => switchLegacyTab("account")}
               onRefreshMe={refreshMe}
               onNotifyRefresh={() => setNotifTick((n) => n + 1)}
@@ -421,7 +532,12 @@ export function App() {
           )}
           {route.kind === "legacy" && tab === "verify" && <VerifyView initialFileId={verifyFileId} />}
           {route.kind === "legacy" && tab === "account" && <AccountSettingsView me={me} onUpdated={refreshMe} />}
-          {route.kind === "legacy" && tab === "admin" && me.role === "admin" && <AdminView currentUserId={me.id} />}
+          {route.kind === "legacy" && tab === "admin" && me.role === "admin" && (
+            <AdminView
+              currentUserId={me.id}
+              onOpenWorkflowPeople={(wid) => goPath(`/workflows/${wid}/people`)}
+            />
+          )}
         </main>
       </div>
     </div>

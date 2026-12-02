@@ -16,6 +16,7 @@ export interface ApiErrorMeta {
   retryAfter?: number;
   onboardingRequired?: boolean;
   onboardingOtpRequired?: boolean;
+  details?: unknown;
 }
 
 export class ApiError extends Error {
@@ -25,6 +26,7 @@ export class ApiError extends Error {
   retryAfter?: number;
   onboardingRequired?: boolean;
   onboardingOtpRequired?: boolean;
+  details?: unknown;
   constructor(status: number, message: string, meta: ApiErrorMeta = {}) {
     super(message);
     this.status = status;
@@ -33,6 +35,7 @@ export class ApiError extends Error {
     this.retryAfter = meta.retryAfter;
     this.onboardingRequired = meta.onboardingRequired;
     this.onboardingOtpRequired = meta.onboardingOtpRequired;
+    this.details = meta.details;
   }
 }
 
@@ -50,10 +53,16 @@ async function request(path: string, init: RequestInit = {}): Promise<Response> 
   });
   if (!res.ok) {
     let msg = `Lỗi HTTP ${res.status}`;
+    let details: unknown;
     try {
       const j = await res.json();
       if (j && typeof j.detail === "string" && j.detail) {
         msg = j.detail;
+      } else if (j && typeof j.detail === "object" && j.detail !== null) {
+        details = j.detail;
+        if (typeof j.detail.message === "string" && j.detail.message) {
+          msg = j.detail.message;
+        }
       }
     } catch {
       // ignore non-json
@@ -71,6 +80,7 @@ async function request(path: string, init: RequestInit = {}): Promise<Response> 
       retryAfter,
       onboardingRequired,
       onboardingOtpRequired,
+      details,
     });
   }
   return res;

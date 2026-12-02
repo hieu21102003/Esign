@@ -28,6 +28,18 @@ const ACTION_LABELS: Record<string, string> = {
   verify: "Xác minh chữ ký PDF",
   sign_failed: "Ký số thất bại",
   sign_denied: "Từ chối quyền ký",
+  pin_verify_ok: "Xác thực mã PIN ký",
+  pin_verify_failed: "Nhập sai mã PIN ký",
+  leave_request_created: "Tạo đơn nghỉ phép",
+  leave_request_updated: "Cập nhật bản nháp đơn nghỉ",
+  leave_request_submitted: "Nộp đơn nghỉ phép",
+  leave_request_returned: "Văn phòng trả lại đơn",
+  leave_request_rejected: "Lãnh đạo từ chối đơn",
+  leave_request_withdrawn: "Nhân viên rút đơn",
+  leave_request_resubmit_draft_created: "Tạo bản sửa để nộp lại",
+  leave_draft_cancelled: "Hủy bản nháp đơn nghỉ",
+  leave_attachment_uploaded: "Tải lên tệp đính kèm đơn nghỉ",
+  leave_attachment_removed: "Gỡ tệp đính kèm bản nháp",
 };
 
 function summarizeMeta(ev: TimelineEvent): string {
@@ -38,6 +50,7 @@ function summarizeMeta(ev: TimelineEvent): string {
     parts.push(`Quyết định: ${m.decision === "approve" ? "Phê duyệt" : m.decision === "reject" ? "Từ chối" : m.decision}`);
   }
   if (typeof m.version_no === "number") parts.push(`Phiên bản: v${m.version_no}`);
+  if (typeof m.reason === "string" && m.reason) parts.push(`Lý do: ${m.reason}`);
   if (typeof m.failure_reason === "string" && m.failure_reason) parts.push(`Lý do: ${m.failure_reason}`);
   if (ev.cert_key_ref) parts.push(`Cert: ${ev.cert_key_ref}`);
   if (ev.detail) parts.push(ev.detail);

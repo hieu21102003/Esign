@@ -53,8 +53,8 @@ body {
   justify-content: space-between;
   gap: 12px;
 }
-.nav-tabs { display: flex; gap: 6px; margin-left: 12px; }
-.main-wrap { padding: 16px 20px; max-width: 1440px; width: 100%; margin: 0 auto; }
+.nav-tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-left: 12px; }
+.main-wrap { padding: 16px 20px; max-width: 1440px; width: 100%; margin: 0 auto; min-width: 0; }
 
 .workspace-grid {
   display: grid;
@@ -71,9 +71,10 @@ body {
   border: 1px solid var(--border);
   border-radius: 8px;
   padding: 14px;
+  min-width: 0;
 }
 .card h2, .card h3 { margin: 0 0 4px 0; font-size: 15px; }
-.stack { display: flex; flex-direction: column; gap: 10px; }
+.stack { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
 .row { display: flex; align-items: center; gap: 8px; }
 .wrap { flex-wrap: wrap; }
 .two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
@@ -170,6 +171,9 @@ input[type="checkbox"] { width: auto; }
   display: flex;
   flex-direction: column;
   gap: 10px;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
 }
 .preview-toolbar { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; }
 .canvas-scroll {
@@ -1206,5 +1210,160 @@ textarea {
     border-bottom: 1px solid var(--border);
     padding-bottom: 10px;
     max-height: 220px;
+  }
+}
+
+/* ===== LV5: Leave Requests Bilingual & Responsive UI ===== */
+.wf-sign-split > *,
+.wf-detail-grid > * {
+  min-width: 0;
+}
+.wf-form-grid,
+.wf-detail-kv {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 12px;
+}
+.wf-topbar-main {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  width: 100%;
+}
+.wf-kv-item {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.bi {
+  display: inline-flex;
+  flex-direction: column;
+  gap: 1px;
+  line-height: 1.25;
+}
+.bi-vi {
+  font-weight: 600;
+}
+.bi-en {
+  font-size: 0.78em;
+  font-style: italic;
+  font-weight: 400;
+  opacity: 0.78;
+}
+.bi-inline {
+  display: inline;
+}
+.bi-en-inline {
+  font-size: 0.85em;
+  font-style: italic;
+  opacity: 0.8;
+}
+.leave-status-pill {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
+  padding: 4px 9px;
+  line-height: 1.2;
+}
+.leave-pill-vi {
+  font-weight: 600;
+}
+.leave-pill-en {
+  font-size: 10px;
+  font-style: italic;
+  font-weight: 400;
+  opacity: 0.85;
+}
+.sig-box.locked {
+  border-style: solid;
+  border-color: #15803d;
+  background: rgba(21, 128, 61, 0.1);
+  cursor: default;
+}
+.btn.warn-outline {
+  border-color: #b54708;
+  color: #b54708;
+  background: #fffaeb;
+}
+.btn.warn-outline:hover:not(:disabled) {
+  background: #fef0c7;
+}
+.leave-blocker-list {
+  margin: 0;
+  padding-left: 18px;
+}
+.leave-field-err {
+  color: var(--danger);
+  font-size: 12px;
+}
+.leave-days-box,
+.leave-readonly-box {
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: #f8fafc;
+  min-height: 36px;
+  display: flex;
+  align-items: center;
+  font-size: 13px;
+}
+.leave-schema-box {
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: #fafbfc;
+}
+.leave-file-chip {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: #f8fafc;
+  font-size: 13px;
+}
+@media (max-width: 640px) {
+  .main-wrap {
+    padding: 10px;
+  }
+  .topbar {
+    padding: 8px 10px;
+  }
+  .nav-tabs {
+    margin-left: 0;
+  }
+  .canvas-scroll {
+    justify-content: flex-start;
+    padding: 8px;
+  }
+  .wf-form-grid,
+  .wf-sign-split,
+  .wf-detail-kv {
+    grid-template-columns: 1fr;
+  }
+  .wf-topbar-main {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 8px;
+  }
+  .leave-form-actions {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .leave-form-actions .btn {
+    width: 100%;
+    justify-content: center;
+  }
+  .modal-card {
+    max-width: calc(100vw - 20px);
+    padding: 14px;
   }
 }

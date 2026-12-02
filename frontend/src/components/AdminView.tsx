@@ -1,5 +1,15 @@
 import React, { useEffect, useState } from "react";
 import { ApiError, apiJson } from "../lib/api";
+import {
+  createLeaveHolidayAdmin,
+  deleteLeaveHolidayAdmin,
+  fetchLeaveConfig,
+  fetchLeaveHolidaysAdmin,
+  formatLeaveDate,
+  type LeaveAdminWorkflowStatus,
+  type LeaveHolidayItem,
+} from "../lib/leaveApi";
+import { Bilingual } from "./leave/Bilingual";
 
 interface AdminUser {
   id: number;
@@ -74,7 +84,13 @@ interface SmtpTestResult {
   message: string;
 }
 
-export function AdminView({ currentUserId }: { currentUserId?: number } = {}) {
+export function AdminView({
+  currentUserId,
+  onOpenWorkflowPeople,
+}: {
+  currentUserId?: number;
+  onOpenWorkflowPeople?: (workflowId: number) => void;
+} = {}) {
   const [users, setUsers] = useState<AdminUser[]>([]);
   const [certs, setCerts] = useState<AdminCert[]>([]);
   const [avail, setAvail] = useState<AvailCert[]>([]);
@@ -99,9 +115,14 @@ export function AdminView({ currentUserId }: { currentUserId?: number } = {}) {
   const [msg, setMsg] = useState("");
   const [err, setErr] = useState("");
   const [deleteConflictUser, setDeleteConflictUser] = useState<AdminUser | null>(null);
+  const [holidays, setHolidays] = useState<LeaveHolidayItem[]>([]);
+  const [newHolidayDate, setNewHolidayDate] = useState("");
+  const [newHolidayName, setNewHolidayName] = useState("");
+  const [leaveWfStatus, setLeaveWfStatus] = useState<LeaveAdminWorkflowStatus | null>(null);
+  const [leaveBusy, setLeaveBusy] = useState(false);
 
   async function loadAll() {
-    const [u, c, av, au, ew, ca, sm] = await Promise.all([
+    const [u, c, av, au, ew, ca, sm, holRes, leaveCfg] = await Promise.all([
       apiJson<AdminUser[]>("/api/admin/users"),
       apiJson<AdminCert[]>("/api/admin/certificates"),
       apiJson<AvailCert[]>("/api/admin/certificates/available"),
@@ -112,6 +133,8 @@ export function AdminView({ currentUserId }: { currentUserId?: number } = {}) {
         healthy: false,
       })),
       apiJson<SmtpStatus>("/api/admin/smtp/status").catch(() => null),
+      fetchLeaveHolidaysAdmin().catch(() => ({ items: [] })),
+      fetchLeaveConfig().catch(() => null),
     ]);
     setUsers(u);
     setCerts(c);
@@ -121,9 +144,45 @@ export function AdminView({ currentUserId }: { currentUserId?: number } = {}) {
     setCaEnabled(Boolean(ca.enabled));
     setCaHealthy(Boolean(ca.healthy));
     setSmtpStatus(sm);
+    setHolidays(holRes.items || []);
+    setLeaveWfStatus(leaveCfg?.workflow_status ?? null);
     if (!caStatusInited) {
       setIssueCert(Boolean(ca.enabled && ca.healthy));
       setCaStatusInited(true);
+    }
+  }
+
+  async function handleAddHoliday(e: React.FormEvent) {
+    e.preventDefault();
+    if (!newHolidayDate.trim() || !newHolidayName.trim()) return;
+    setErr("");
+    setMsg("");
+    setLeaveBusy(true);
+    try {
+      await createLeaveHolidayAdmin(newHolidayDate.trim(), newHolidayName.trim());
+      setNewHolidayDate("");
+      setNewHolidayName("");
+      setMsg("Đã thêm ngày lễ mới.");
+      await loadAll();
+    } catch (ex) {
+      setErr(ex instanceof Error ? ex.message : "Thêm ngày lễ thất bại");
+    } finally {
+      setLeaveBusy(false);
+    }
+  }
+
+  async function handleDeleteHoliday(holidayId: number) {
+    setErr("");
+    setMsg("");
+    setLeaveBusy(true);
+    try {
+      await deleteLeaveHolidayAdmin(holidayId);
+      setMsg("Đã xóa ngày lễ.");
+      await loadAll();
+    } catch (ex) {
+      setErr(ex instanceof Error ? ex.message : "Xóa ngày lễ thất bại");
+    } finally {
+      setLeaveBusy(false);
     }
   }
 
@@ -760,6 +819,143 @@ export function AdminView({ currentUserId }: { currentUserId?: number } = {}) {
             </div>
           ))}
         </div>
+      </div>
+
+      <div className="card stack" data-testid="admin-leave-card">
+        <div className="row wrap" style={{ justifyContent: "space-between" }}>
+          <h3 style={{ margin: 0 }}>
+            <Bilingual vi="Đơn xin nghỉ phép: Quy trình & Ngày lễ" en="Leave Requests: Workflow & Holidays" />
+          </h3>
+          {leaveWfStatus?.workflow_id && onOpenWorkflowPeople && (
+            <button
+              type="button"
+              className="btn small primary"
+              onClick={() => onOpenWorkflowPeople(leaveWfStatus.workflow_id as number)}
+              data-testid="admin-leave-people-link"
+            >
+              <Bilingual vi="Gán thành viên (People)" en="Assign stage members" inline />
+            </button>
+          )}
+        </div>
+
+        {leaveWfStatus ? (
+          <div className="stack" data-testid="admin-leave-wf-status">
+            <div className={`alert ${leaveWfStatus.ready ? "ok" : "warn"}`}>
+              <strong>{leaveWfStatus.name} ({leaveWfStatus.slug}): </strong>
+              {leaveWfStatus.ready
+                ? "Quy trình sẵn sàng (Node 02 và Node 03 đã có thành viên đủ điều kiện ký)."
+                : leaveWfStatus.issues.join(" · ")}
+            </div>
+            <div className="muted" style={{ fontSize: 12 }}>
+              <Bilingual
+                vi="Cấu trúc 3 bước của leave_v1 đã khóa; chỉ gán/thay đổi thành viên xử lý tại Node 02 (Văn phòng) và Node 03 (Lãnh đạo)."
+                en="The 3-stage structure of leave_v1 is locked; only manage members for Node 02 & Node 03."
+              />
+            </div>
+            <div className="wf-form-grid">
+              {leaveWfStatus.stages
+                .filter((st) => st.order === 2 || st.order === 3)
+                .map((st) => (
+                  <div key={st.id} className="wf-inactive-row" style={{ flexDirection: "column", alignItems: "flex-start" }}>
+                    <strong>Node 0{st.order}: {st.name}</strong>
+                    {st.members.length === 0 ? (
+                      <span className="text-danger" style={{ fontSize: 12 }}>Chưa gán thành viên</span>
+                    ) : (
+                      <div className="stack" style={{ gap: 4 }}>
+                        {st.members.map((m) => (
+                          <span key={m.id} style={{ fontSize: 12 }}>
+                            {m.display_name || m.username} (@{m.username}) —{" "}
+                            {m.ready ? (
+                              <span className="badge ok">Sẵn sàng</span>
+                            ) : (
+                              <span className="badge bad">{m.issues.join(", ")}</span>
+                            )}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                ))}
+            </div>
+          </div>
+        ) : (
+          <div className="muted">Không lấy được trạng thái quy trình leave_v1.</div>
+        )}
+
+        <hr style={{ border: "none", borderTop: "1px solid var(--border)", width: "100%" }} />
+
+        <h4 style={{ margin: 0 }}>
+          <Bilingual vi="Danh sách ngày lễ (trừ khi tính số ngày nghỉ)" en="Configured public holidays" />
+        </h4>
+        <form className="row wrap" onSubmit={handleAddHoliday} style={{ alignItems: "flex-end", gap: 8 }}>
+          <label className="field" style={{ minWidth: 150 }}>
+            <span>Ngày / Date</span>
+            <input
+              type="date"
+              value={newHolidayDate}
+              onChange={(e) => setNewHolidayDate(e.target.value)}
+              required
+              data-testid="admin-holiday-date"
+            />
+          </label>
+          <label className="field" style={{ flex: 1, minWidth: 200 }}>
+            <span>Tên ngày lễ / Holiday name</span>
+            <input
+              type="text"
+              maxLength={200}
+              placeholder="Ví dụ: Quốc khánh 2/9"
+              value={newHolidayName}
+              onChange={(e) => setNewHolidayName(e.target.value)}
+              required
+              data-testid="admin-holiday-name"
+            />
+          </label>
+          <button
+            type="submit"
+            className="btn small primary"
+            disabled={leaveBusy}
+            data-testid="admin-holiday-add-btn"
+          >
+            Thêm ngày lễ / Add
+          </button>
+        </form>
+
+        {holidays.length === 0 ? (
+          <div className="alert warn">
+            Chưa cấu hình ngày lễ nào; hệ thống chỉ trừ Thứ 7 và Chủ nhật.
+          </div>
+        ) : (
+          <div className="wf-table-scroll">
+            <table className="tbl" data-testid="admin-holidays-table">
+              <thead>
+                <tr>
+                  <th>Ngày / Date</th>
+                  <th>Tên ngày lễ / Name</th>
+                  <th>Thao tác</th>
+                </tr>
+              </thead>
+              <tbody>
+                {holidays.map((h) => (
+                  <tr key={h.id} data-testid={`admin-holiday-row-${h.id}`}>
+                    <td className="mono">{formatLeaveDate(h.date)} ({h.date})</td>
+                    <td>{h.name}</td>
+                    <td>
+                      <button
+                        type="button"
+                        className="btn tiny danger"
+                        disabled={leaveBusy}
+                        onClick={() => handleDeleteHoliday(h.id)}
+                        data-testid={`admin-holiday-del-${h.id}`}
+                      >
+                        Xóa / Delete
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
       </div>
 
       <div className="card stack">

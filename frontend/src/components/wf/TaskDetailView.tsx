@@ -38,6 +38,7 @@ interface Props {
   me: MeResponse;
   taskId: number;
   onOpenWorkflow: (workflowId: number) => void;
+  onOpenLeaveRequest?: (requestId: number) => void;
   onGoAccount: () => void;
   onRefreshMe: () => Promise<void> | void;
   onNotifyRefresh: () => void;
@@ -47,6 +48,7 @@ export function TaskDetailView({
   me,
   taskId,
   onOpenWorkflow,
+  onOpenLeaveRequest,
   onGoAccount,
   onRefreshMe,
   onNotifyRefresh,
@@ -112,6 +114,12 @@ export function TaskDetailView({
     setApproveRejectOpen(false);
     loadAll();
   }, [loadAll]);
+
+  useEffect(() => {
+    if (task?.leave_request_id && onOpenLeaveRequest) {
+      onOpenLeaveRequest(task.leave_request_id);
+    }
+  }, [task?.leave_request_id, onOpenLeaveRequest]);
 
   useEffect(() => {
     const id = window.setInterval(() => setNowMs(Date.now()), 30000);
@@ -228,6 +236,16 @@ export function TaskDetailView({
         onViewTabChange={(v) => setTab(v as "detail" | "document" | "history")}
         secondaryActions={
           <div className="row wrap">
+            {task.leave_request_id && onOpenLeaveRequest && (
+              <button
+                type="button"
+                className="btn small primary"
+                onClick={() => onOpenLeaveRequest(task.leave_request_id as number)}
+                data-testid="task-open-leave-btn"
+              >
+                Mở đơn nghỉ phép
+              </button>
+            )}
             {task.permissions.can_archive && (
               <button
                 type="button"

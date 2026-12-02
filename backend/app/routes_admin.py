@@ -19,6 +19,7 @@ from .models import (
     Certificate,
     Document,
     DocumentVersion,
+    LeaveRequest,
     Notification,
     OnboardingOtp,
     RecoveryCode,
@@ -285,6 +286,7 @@ def delete_user(uid: int, ctx: Ctx = Depends(require_admin), db=Depends(get_db))
             select(Workflow.id).where(Workflow.creator_id == u.id).limit(1),
             select(Task.id).where(Task.creator_id == u.id).limit(1),
             select(Todo.id).where(Todo.assignee_id == u.id).limit(1),
+            select(LeaveRequest.id).where(LeaveRequest.employee_id == u.id).limit(1),
         )
     )
     if has_history:

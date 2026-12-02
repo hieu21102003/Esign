@@ -527,3 +527,53 @@ def test_w8_builtin_templates_from_template_clone_and_save_as_template(tmp_path)
     r_pay = env.admin.post("/api/workflows/from-template", json={"template_id": tpl_pay["id"], "name": "Thanh toán nháp"})
     assert r_pay.status_code == 201, r_pay.text
     assert any(w["code"] == "sign_stage_no_members" for w in r_pay.json()["warnings"])
+
+
+def test_w8_failure_reasons_crud(tmp_path):
+    """LV0.a: kiểm tra POST /api/workflows/{id}/failure-reasons hoạt động với schema ReasonIn."""
+    from app.models import AuditLog
+
+    env = build_env(tmp_path, with_services=False)
+    wf_admin = env.make_user("fr_wfadmin")
+    sup = env.make_user("fr_sup")
+    outsider = env.make_user("fr_outsider")
+
+    rwf = env.admin.post(
+        "/api/workflows",
+        json={
+            "name": "QT kiểm tra failure-reasons",
+            "slug": "qt-failure-reasons",
+            "stages": [{"name": "Bước 1", "type": "normal", "assign_mode": "all", "member_ids": [wf_admin.uid]}],
+            "roles": [
+                {"user_id": wf_admin.uid, "role": "admin"},
+                {"user_id": sup.uid, "role": "supervisor"},
+            ],
+            "failure_reasons": [{"label": "Lý do ban đầu"}],
+        },
+    )
+    assert rwf.status_code == 201, rwf.text
+    wf_id = rwf.json()["id"]
+
+    # wf_admin thêm lý do thất bại qua POST /api/workflows/{id}/failure-reasons
+    r_add = wf_admin.post(f"/api/workflows/{wf_id}/failure-reasons", json={"label": "Trả lại để chỉnh sửa"})
+    assert r_add.status_code == 201, r_add.text
+    labels = [r["label"] for r in r_add.json()["failure_reasons"]]
+    assert labels == ["Lý do ban đầu", "Trả lại để chỉnh sửa"]
+
+    # Giá trị rỗng hoặc toàn khoảng trắng bị từ chối
+    r_blank = wf_admin.post(f"/api/workflows/{wf_id}/failure-reasons", json={"label": "   "})
+    assert r_blank.status_code in (400, 422)
+
+    # Supervisor hoặc người ngoài không có quyền workflow admin -> bị từ chối
+    assert sup.post(f"/api/workflows/{wf_id}/failure-reasons", json={"label": "Không được"}).status_code in (403, 404)
+    assert outsider.post(f"/api/workflows/{wf_id}/failure-reasons", json={"label": "Không được"}).status_code in (403, 404)
+
+    db = env.app.state.session_factory()
+    try:
+        logs = db.scalars(
+            select(AuditLog).where(AuditLog.workflow_id == wf_id, AuditLog.action == "workflow_updated")
+        ).all()
+        assert len(logs) >= 1
+    finally:
+        db.close()
+

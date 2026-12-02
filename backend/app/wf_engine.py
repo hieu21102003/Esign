@@ -360,7 +360,8 @@ def enter_stage(
 
 def create_task(db, st, wf: Workflow, actor: User, *, title: str, labels: List[str], description_html: str,
                 custom_values: Dict[str, Any], follower_ids: List[int], now: datetime, ip: str,
-                assignee_ids: Optional[List[int]] = None) -> tuple[Task, list]:
+                assignee_ids: Optional[List[int]] = None,
+                document_id: Optional[str] = None) -> tuple[Task, list]:
     if wf.status != "active":
         raise HTTPException(409, "Quy trình đã đóng, không thể tạo công việc mới")
     stages = ordered_stages(db, wf.id)
@@ -368,7 +369,7 @@ def create_task(db, st, wf: Workflow, actor: User, *, title: str, labels: List[s
         raise HTTPException(409, "Quy trình chưa có bước nào")
     task = Task(
         workflow_id=wf.id, title=title, labels=labels, creator_id=actor.id, description_html=description_html,
-        custom_values=custom_values, status="processing", created_at=now, updated_at=now,
+        custom_values=custom_values, document_id=document_id, status="processing", created_at=now, updated_at=now,
     )
     db.add(task)
     db.flush()

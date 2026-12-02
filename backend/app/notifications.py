@@ -64,6 +64,16 @@ def document_link(settings, document_id: Optional[str]) -> str:
     return f"{base}/documents/{document_id}"
 
 
+def task_link(settings, task_id: Optional[int]) -> str:
+    """Tạo link mở thẳng công việc từ APP_BASE_URL cấu hình (không dùng Host header)."""
+    if isinstance(task_id, bool) or not isinstance(task_id, int) or task_id <= 0:
+        return ""
+    base = normalize_app_base_url(getattr(settings, "app_base_url", "") or "")
+    if not base:
+        return ""
+    return f"{base}/tasks/{task_id}"
+
+
 def smtp_status_info(settings) -> dict:
     """Trả thông tin trạng thái cấu hình SMTP (không bao giờ trả mật khẩu)."""
     host = (getattr(settings, "smtp_host", "") or "").strip()
@@ -249,12 +259,20 @@ def notify_users(
     clean_msg = message[:500]
     clean_subj = " ".join((email_subject or clean_title).replace("\r", "\n").splitlines()).strip()[:200]
     base_body = email_body if email_body is not None else clean_msg
-    link = document_link(settings, document_id)
-    mail_text = (
-        f"{base_body}\n\nMở tài liệu: {link}\n(Vui lòng đăng nhập và xác thực 2FA để xem và thao tác với tài liệu.)"
-        if link
-        else base_body
-    )
+    if task_id is not None:
+        link = task_link(settings, task_id)
+        mail_text = (
+            f"{base_body}\n\nMở công việc: {link}\n(Vui lòng đăng nhập và xác thực 2FA để xem và thao tác với công việc.)"
+            if link
+            else base_body
+        )
+    else:
+        link = document_link(settings, document_id)
+        mail_text = (
+            f"{base_body}\n\nMở tài liệu: {link}\n(Vui lòng đăng nhập và xác thực 2FA để xem và thao tác với tài liệu.)"
+            if link
+            else base_body
+        )
     email_jobs: list[tuple[str, str, str]] = []
     for uid in ids:
         u = users.get(uid)

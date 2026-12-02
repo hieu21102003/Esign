@@ -293,6 +293,7 @@ export interface WfTaskFormEntry {
 
 export interface WfTaskDetail {
   id: number;
+  leave_request_id?: number | null;
   workflow: {
     id: number;
     name: string;

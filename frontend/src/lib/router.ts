@@ -10,7 +10,11 @@ export type AppRoute =
   | { kind: "workflow_people"; workflowId: number }
   | { kind: "workflow_board"; workflowId: number }
   | { kind: "workflow_archive"; workflowId: number }
-  | { kind: "task_detail"; taskId: number };
+  | { kind: "task_detail"; taskId: number }
+  | { kind: "leave_list" }
+  | { kind: "leave_new" }
+  | { kind: "leave_detail"; requestId: number }
+  | { kind: "leave_edit"; requestId: number };
 
 const DOC_PATH_RE = /^\/documents\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/?$/i;
 
@@ -18,6 +22,12 @@ export function parseRoute(pathname: string): AppRoute {
   const path = pathname.replace(/\/+$/, "") || "/";
   const docM = path.match(DOC_PATH_RE);
   if (docM) return { kind: "legacy", legacyTab: "workflow", docId: docM[1] };
+  if (path === "/leave") return { kind: "leave_list" };
+  if (path === "/leave/new") return { kind: "leave_new" };
+  const leaveEditM = path.match(/^\/leave\/(\d+)\/edit$/);
+  if (leaveEditM) return { kind: "leave_edit", requestId: Number(leaveEditM[1]) };
+  const leaveDetM = path.match(/^\/leave\/(\d+)$/);
+  if (leaveDetM) return { kind: "leave_detail", requestId: Number(leaveDetM[1]) };
   if (path === "/jobs") return { kind: "jobs" };
   if (path === "/todos") return { kind: "todos" };
   if (path === "/workflows") return { kind: "workflows" };

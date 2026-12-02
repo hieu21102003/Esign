@@ -10,6 +10,7 @@ RUN pip install --no-cache-dir -r /tmp/requirements.txt \
 
 WORKDIR /app
 COPY backend/app /app/app
+COPY backend/fonts /app/fonts
 # Dùng lại bộ kiểm tra Office của converter (chỉ thư viện chuẩn) để từ chối file độc hại trước khi gửi đi
 COPY converter/worker.py /app/vendor/worker.py
 RUN chmod -R a+rX /app

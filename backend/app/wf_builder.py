@@ -36,11 +36,12 @@ def require_active_users(db, ids: Sequence[int], what: str) -> None:
         raise HTTPException(400, f"{what} gồm người dùng không tồn tại hoặc đã bị vô hiệu hóa")
 
 
-def validate_stage_specs(stages_in: Sequence[Any], *, allow_empty_members: bool = False) -> None:
+def validate_stage_specs(stages_in: Sequence[Any], *, allow_empty_members: bool = False, skip_empty_check_ids: Optional[set[int]] = None) -> None:
     """Validate danh sách stage đầu vào: >=1 active, tên không trùng, sla_hours > 0, sign có thành viên."""
     active_items = [s for s in stages_in if getattr(s, "is_active", True)]
     if not active_items:
         raise HTTPException(400, "Quy trình phải có ít nhất 1 giai đoạn đang hoạt động")
+    skip_ids = skip_empty_check_ids or set()
     seen_names: set[str] = set()
     for s in active_items:
         name = clean_line(s.name, "Tên bước", max_len=200)
@@ -50,6 +51,8 @@ def validate_stage_specs(stages_in: Sequence[Any], *, allow_empty_members: bool 
         seen_names.add(key)
         if s.sla_hours is not None and s.sla_hours <= 0:
             raise HTTPException(400, f"Bước '{name}': sla_hours phải > 0")
+        if getattr(s, "id", None) in skip_ids:
+            continue
         mids = set(s.member_ids or [])
         if not allow_empty_members and not mids:
             raise HTTPException(400, f"Bước '{name}' cần ít nhất 1 thành viên")
@@ -219,13 +222,72 @@ def _build_stage_row(db, wf_id: int, order: int, s_in: Any) -> Stage:
     return row
 
 
+LOCKED_STRUCTURE_SLUGS = frozenset({"leave_v1"})
+
+
+def _is_structure_locked(wf: Workflow) -> bool:
+    return (wf.slug or "") in LOCKED_STRUCTURE_SLUGS
+
+
 def patch_stages_with_rules(db, wf: Workflow, stages_in: Sequence[Any]) -> dict:
     """Áp dụng đầy đủ quy tắc sửa/thêm/xóa/vô hiệu/đổi thứ tự stage khi đã có task."""
-    validate_stage_specs(stages_in, allow_empty_members=(wf.status == "closed"))
     existing = ordered_stages(db, wf.id, include_inactive=True)
     by_id = {s.id: s for s in existing}
     existing_active = [s for s in existing if s.is_active]
     active_ids_in_order = [s.id for s in existing_active]
+
+    locked_dynamic_stage1_ids: set[int] = set()
+    if _is_structure_locked(wf):
+        seen_check: set[int] = set()
+        desired_active_ids: List[int] = []
+        for s_in in stages_in:
+            if s_in.id is None:
+                raise HTTPException(
+                    409,
+                    f"Quy trình hệ thống '{wf.slug}' đã khóa cấu trúc, không được thêm giai đoạn mới",
+                )
+            row = by_id.get(s_in.id)
+            if row is None:
+                raise HTTPException(400, f"Bước id={s_in.id} không thuộc quy trình này")
+            if s_in.id in seen_check:
+                raise HTTPException(400, f"Trùng lặp bước id={s_in.id} trong danh sách")
+            seen_check.add(s_in.id)
+            want_active = bool(getattr(s_in, "is_active", True))
+            if want_active != bool(row.is_active):
+                raise HTTPException(
+                    409,
+                    f"Quy trình hệ thống '{wf.slug}' đã khóa cấu trúc, không được ẩn hoặc thay đổi trạng thái giai đoạn",
+                )
+            if s_in.type != row.type:
+                raise HTTPException(
+                    409,
+                    f"Quy trình hệ thống '{wf.slug}' đã khóa cấu trúc, không được đổi loại giai đoạn",
+                )
+            if s_in.assign_mode != row.assign_mode:
+                raise HTTPException(
+                    409,
+                    f"Quy trình hệ thống '{wf.slug}' đã khóa cấu trúc, không được đổi chế độ giao việc (assign_mode)",
+                )
+            if want_active:
+                desired_active_ids.append(s_in.id)
+            if row.order == 1:
+                locked_dynamic_stage1_ids.add(row.id)
+        if seen_check != set(by_id):
+            raise HTTPException(
+                409,
+                f"Quy trình hệ thống '{wf.slug}' đã khóa cấu trúc, không được xóa hoặc ẩn giai đoạn",
+            )
+        if desired_active_ids != active_ids_in_order:
+            raise HTTPException(
+                409,
+                f"Quy trình hệ thống '{wf.slug}' đã khóa cấu trúc, không được đổi thứ tự giai đoạn",
+            )
+
+    validate_stage_specs(
+        stages_in,
+        allow_empty_members=(wf.status == "closed"),
+        skip_empty_check_ids=locked_dynamic_stage1_ids,
+    )
 
     stats = stage_usage_stats(db, wf.id)
     processing_orders = {
@@ -281,9 +343,10 @@ def patch_stages_with_rules(db, wf: Workflow, stages_in: Sequence[Any]) -> dict:
             raise HTTPException(409, f"Bước '{row.name}': không được đổi loại stage ({row.type} -> {s_in.type}) khi còn công việc đang xử lý")
 
         new_members = set(s_in.member_ids)
-        if wf.status == "active" and not new_members:
+        allow_dyn_stage1 = _is_structure_locked(wf) and row.order == 1
+        if wf.status == "active" and not new_members and not allow_dyn_stage1:
             raise HTTPException(400, f"Bước '{s_in.name}' cần ít nhất 1 thành viên")
-        if s_in.type == "sign" and not new_members and (wf.status == "active"):
+        if s_in.type == "sign" and not new_members and (wf.status == "active") and not allow_dyn_stage1:
             raise HTTPException(400, f"Bước ký '{s_in.name}' cần ít nhất 1 thành viên")
         require_active_users(db, list(new_members), f"Thành viên bước '{s_in.name}'")
 
@@ -675,6 +738,11 @@ def save_workflow_as_template(
 
 def add_single_stage(db, wf: Workflow, s_in: Any, *, insert_after_order: Optional[int] = None) -> tuple[Stage, dict]:
     """Thêm 1 stage mới vào cuối (mặc định) hoặc chèn sau insert_after_order."""
+    if _is_structure_locked(wf):
+        raise HTTPException(
+            409,
+            f"Quy trình hệ thống '{wf.slug}' đã khóa cấu trúc, không được thêm giai đoạn mới",
+        )
     existing = ordered_stages(db, wf.id, include_inactive=True)
     active = [s for s in existing if s.is_active]
     inactive = [s for s in existing if not s.is_active]
@@ -707,6 +775,22 @@ def update_single_stage(db, wf: Workflow, stage_id: int, s_in: Any) -> tuple[Sta
     row = db.get(Stage, stage_id)
     if row is None or row.workflow_id != wf.id:
         raise HTTPException(404, "Không tìm thấy giai đoạn")
+    if _is_structure_locked(wf):
+        if s_in.type is not None and s_in.type != row.type:
+            raise HTTPException(
+                409,
+                f"Quy trình hệ thống '{wf.slug}' đã khóa cấu trúc, không được đổi loại giai đoạn",
+            )
+        if s_in.assign_mode is not None and s_in.assign_mode != row.assign_mode:
+            raise HTTPException(
+                409,
+                f"Quy trình hệ thống '{wf.slug}' đã khóa cấu trúc, không được đổi chế độ giao việc (assign_mode)",
+            )
+        if s_in.is_active is not None and bool(s_in.is_active) != bool(row.is_active):
+            raise HTTPException(
+                409,
+                f"Quy trình hệ thống '{wf.slug}' đã khóa cấu trúc, không được ẩn hoặc vô hiệu hóa giai đoạn",
+            )
     stats = stage_usage_stats(db, wf.id)
     any_processing = any(st["processing_count"] > 0 for st in stats.values())
     st_stat = stats.get(row.id, {"processing_count": 0, "doing_assignees": set()})
@@ -781,6 +865,11 @@ def delete_or_deactivate_stage(db, wf: Workflow, stage_id: int) -> dict:
     row = db.get(Stage, stage_id)
     if row is None or row.workflow_id != wf.id:
         raise HTTPException(404, "Không tìm thấy giai đoạn")
+    if _is_structure_locked(wf):
+        raise HTTPException(
+            409,
+            f"Quy trình hệ thống '{wf.slug}' đã khóa cấu trúc, không được xóa hoặc ẩn giai đoạn",
+        )
     all_st = ordered_stages(db, wf.id, include_inactive=True)
     active = [s for s in all_st if s.is_active]
     inactive = [s for s in all_st if not s.is_active]
@@ -808,6 +897,11 @@ def delete_or_deactivate_stage(db, wf: Workflow, stage_id: int) -> dict:
 
 
 def reorder_active_stages(db, wf: Workflow, stage_ids: List[int]) -> dict:
+    if _is_structure_locked(wf):
+        raise HTTPException(
+            409,
+            f"Quy trình hệ thống '{wf.slug}' đã khóa cấu trúc, không được đổi thứ tự giai đoạn",
+        )
     stats = stage_usage_stats(db, wf.id)
     if any(st["processing_count"] > 0 for st in stats.values()):
         raise HTTPException(409, "Không được đổi thứ tự giai đoạn khi đang có công việc xử lý")

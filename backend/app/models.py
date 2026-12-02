@@ -1,12 +1,13 @@
 """Mô hình dữ liệu (SQLAlchemy 2). Không có cột nào chứa khóa riêng/passphrase."""
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import Optional
 
 from sqlalchemy import (
     JSON,
     Boolean,
+    Date,
     DateTime,
     ForeignKey,
     Index,
@@ -39,6 +40,7 @@ ASSIGN_MODES = ("any", "all")
 FIELD_TYPES = ("text", "textarea", "date", "file", "number", "select", "user")
 TASK_STATUSES = ("processing", "completed", "failed")
 TODO_STATUSES = ("doing", "done", "failed", "cancelled")
+LEAVE_VERSION_STATES = ("active", "returned", "superseded", "withdrawn")
 
 # text[] trên PostgreSQL, JSON trên SQLite (test cục bộ)
 _LabelsType = JSON().with_variant(ARRAY(Text), "postgresql")
@@ -273,6 +275,7 @@ class WorkflowFailureReason(Base):
     __tablename__ = "workflow_failure_reasons"
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     workflow_id: Mapped[int] = mapped_column(ForeignKey("workflows.id", ondelete="CASCADE"), index=True)
+    code: Mapped[Optional[str]] = mapped_column(String(64), nullable=True, index=True)
     label: Mapped[str] = mapped_column(String(200))
     order: Mapped[int] = mapped_column("order", Integer, default=0)
 
@@ -409,6 +412,62 @@ class OnboardingOtp(Base):
     attempts: Mapped[int] = mapped_column(Integer, default=0)
     used_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+class LeaveType(Base):
+    """Danh mục loại nghỉ phép (seed sẵn khi khởi động)."""
+    __tablename__ = "leave_types"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    code: Mapped[str] = mapped_column(String(32), unique=True, index=True)
+    name_vi: Mapped[str] = mapped_column(String(120))
+    name_en: Mapped[str] = mapped_column(String(120))
+    paid: Mapped[bool] = mapped_column(Boolean, default=True)
+    requires_attachment: Mapped[bool] = mapped_column(Boolean, default=False)
+    field_schema: Mapped[list] = mapped_column(JSON, default=list)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    order: Mapped[int] = mapped_column(Integer, default=1)
+
+
+class LeaveRequest(Base):
+    """Đơn xin nghỉ phép (gắn với workflow W5-W8 qua leave_request_versions.task_id)."""
+    __tablename__ = "leave_requests"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    request_code: Mapped[str] = mapped_column(String(24), unique=True, index=True)
+    employee_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"), index=True)
+    leave_type_id: Mapped[int] = mapped_column(ForeignKey("leave_types.id", ondelete="RESTRICT"), index=True)
+    current_version: Mapped[int] = mapped_column(Integer, default=1)
+    status_cache: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+class LeaveRequestVersion(Base):
+    """Phiên bản nội dung đơn xin nghỉ phép (v1, v2... khi trả lại sửa và nộp lại)."""
+    __tablename__ = "leave_request_versions"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    request_id: Mapped[int] = mapped_column(ForeignKey("leave_requests.id", ondelete="CASCADE"), index=True)
+    version_no: Mapped[int] = mapped_column(Integer, default=1)
+    form_data: Mapped[dict] = mapped_column(JSON, default=dict)
+    start_date: Mapped[date] = mapped_column(Date, index=True)
+    end_date: Mapped[date] = mapped_column(Date, index=True)
+    working_days: Mapped[int] = mapped_column(Integer)
+    task_id: Mapped[Optional[int]] = mapped_column(ForeignKey("tasks.id", ondelete="SET NULL"), nullable=True, index=True)
+    document_id: Mapped[Optional[str]] = mapped_column(ForeignKey("documents.id", ondelete="SET NULL"), nullable=True, index=True)
+    sign_slots: Mapped[Optional[list]] = mapped_column(JSON, nullable=True)
+    state: Mapped[str] = mapped_column(String(16), default="active", index=True)
+    supersedes_version: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+    __table_args__ = (
+        UniqueConstraint("request_id", "version_no", name="uq_leave_request_version"),
+    )
+
+
+class LeaveHoliday(Base):
+    """Ngày lễ được loại trừ khi tính số ngày nghỉ (working_days)."""
+    __tablename__ = "leave_holidays"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    date: Mapped[date] = mapped_column(Date, unique=True, index=True)
+    name: Mapped[str] = mapped_column(String(200))
 
 
 class AuditLog(Base):
@@ -553,6 +612,17 @@ def migrate_db(engine) -> None:
         stmts.append("ALTER TABLE stages ADD COLUMN is_active BOOLEAN NOT NULL DEFAULT TRUE")
     if "form_fields" in tables and "is_active" not in cols["form_fields"]:
         stmts.append("ALTER TABLE form_fields ADD COLUMN is_active BOOLEAN NOT NULL DEFAULT TRUE")
+    if "workflow_failure_reasons" in tables:
+        if "code" not in cols["workflow_failure_reasons"]:
+            stmts.append("ALTER TABLE workflow_failure_reasons ADD COLUMN code VARCHAR(64)")
+        stmts.append("CREATE INDEX IF NOT EXISTS ix_wfr_wf_code ON workflow_failure_reasons (workflow_id, code)")
+    if "leave_request_versions" in tables:
+        if "sign_slots" not in cols["leave_request_versions"]:
+            stmts.append("ALTER TABLE leave_request_versions ADD COLUMN sign_slots JSON")
+        stmts.append("CREATE INDEX IF NOT EXISTS ix_leave_ver_req_state ON leave_request_versions (request_id, state)")
+        stmts.append("CREATE INDEX IF NOT EXISTS ix_leave_ver_dates ON leave_request_versions (start_date, end_date)")
+    if "leave_requests" in tables:
+        stmts.append("CREATE INDEX IF NOT EXISTS ix_leave_req_emp_created ON leave_requests (employee_id, created_at)")
     with engine.begin() as con:
         for ddl in stmts:
             con.exec_driver_sql(ddl)

@@ -16,6 +16,8 @@ interface Props {
   signerName: string;
   imagePreviewUrl: string | null;
   interactive?: boolean;
+  lockedBox?: boolean;
+  lockedPage?: boolean;
 }
 
 export function PdfPreviewBox({
@@ -29,6 +31,8 @@ export function PdfPreviewBox({
   signerName,
   imagePreviewUrl,
   interactive = true,
+  lockedBox = false,
+  lockedPage = false,
 }: Props) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [doc, setDoc] = useState<pdfjsLib.PDFDocumentProxy | null>(null);
@@ -103,9 +107,11 @@ export function PdfPreviewBox({
         viewport.height,
       );
       setRectPx(nextRect);
-      const clampedBox = pixelRectToPdfBox(nextRect, viewport);
-      if (clampedBox.some((v, idx) => Math.abs(v - box[idx]) > 0.5)) {
-        onBoxChange(clampedBox);
+      if (!lockedBox) {
+        const clampedBox = pixelRectToPdfBox(nextRect, viewport);
+        if (clampedBox.some((v, idx) => Math.abs(v - box[idx]) > 0.5)) {
+          onBoxChange(clampedBox);
+        }
       }
 
       renderTask = pdfPage.render({ canvasContext: ctx, viewport });
@@ -128,6 +134,7 @@ export function PdfPreviewBox({
   }, [box, vp]);
 
   function onPointerDown(kind: "move" | "resize", e: React.PointerEvent) {
+    if (lockedBox || !interactive) return;
     e.preventDefault();
     e.stopPropagation();
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
@@ -135,6 +142,7 @@ export function PdfPreviewBox({
   }
 
   function onPointerMove(e: React.PointerEvent) {
+    if (lockedBox || !interactive) return;
     const d = dragRef.current;
     if (!d || !vp) return;
     const dx = e.clientX - d.startX;
@@ -173,7 +181,7 @@ export function PdfPreviewBox({
           <button
             type="button"
             className="btn small"
-            disabled={!doc || page <= 1}
+            disabled={lockedPage || !doc || page <= 1}
             onClick={() => onPageChange(page - 1)}
           >
             Trang trước
@@ -184,7 +192,7 @@ export function PdfPreviewBox({
           <button
             type="button"
             className="btn small"
-            disabled={!doc || page >= numPages}
+            disabled={lockedPage || !doc || page >= numPages}
             onClick={() => onPageChange(page + 1)}
           >
             Trang sau
@@ -220,14 +228,14 @@ export function PdfPreviewBox({
             style={{ width: vp ? vp.width : undefined, height: vp ? vp.height : undefined }}
           >
             <canvas ref={canvasRef} className="pdf-canvas" data-testid="pdf-canvas" />
-            {vp && interactive && (
+            {vp && (interactive || lockedBox) && (
               <div
-                className="sig-box"
+                className={lockedBox ? "sig-box locked" : "sig-box"}
                 data-testid="sig-box"
                 style={{ left: rectPx.x, top: rectPx.y, width: rectPx.w, height: rectPx.h }}
-                onPointerDown={(e) => onPointerDown("move", e)}
-                onPointerMove={onPointerMove}
-                onPointerUp={onPointerUp}
+                onPointerDown={lockedBox || !interactive ? undefined : (e) => onPointerDown("move", e)}
+                onPointerMove={lockedBox || !interactive ? undefined : onPointerMove}
+                onPointerUp={lockedBox || !interactive ? undefined : onPointerUp}
               >
                 <div className="sig-box-inner">
                   {(mode === "image" || mode === "both") && (
@@ -246,22 +254,24 @@ export function PdfPreviewBox({
                     </div>
                   )}
                 </div>
-                <div
-                  className="sig-resize-handle"
-                  data-testid="sig-resize"
-                  onPointerDown={(e) => onPointerDown("resize", e)}
-                  onPointerMove={onPointerMove}
-                  onPointerUp={onPointerUp}
-                />
+                {!lockedBox && interactive && (
+                  <div
+                    className="sig-resize-handle"
+                    data-testid="sig-resize"
+                    onPointerDown={(e) => onPointerDown("resize", e)}
+                    onPointerMove={onPointerMove}
+                    onPointerUp={onPointerUp}
+                  />
+                )}
               </div>
             )}
           </div>
         )}
       </div>
 
-      {vp && interactive && (
+      {vp && (interactive || lockedBox) && (
         <div className="coords-bar mono" data-testid="coords-bar">
-          Tọa độ PDF (pt): [{box.map((v) => v.toFixed(1)).join(", ")}]
+          {lockedBox ? "Vị trí ký cố định (pt): " : "Tọa độ PDF (pt): "}[{box.map((v) => v.toFixed(1)).join(", ")}]
         </div>
       )}
     </div>

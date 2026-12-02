@@ -68,6 +68,7 @@ class Settings:
     sign_rate: tuple = (10, 60)       # theo user
     upload_rate: tuple = (20, 60)     # theo user
     verify_rate: tuple = (30, 60)     # theo user/IP
+    leave_rate: tuple = (120, 60)     # thao tác nghỉ phép theo user
     smtp_test_rate: tuple = (5, 60)   # giới hạn gửi email thử theo admin user
     trust_proxy: bool = False         # chỉ bật khi sau reverse proxy tin cậy (Caddy)
     trusted_proxies: list[str] = field(default_factory=list)
@@ -130,6 +131,7 @@ class Settings:
             sign_rate=_rate("RATE_SIGN", "10/60"),
             upload_rate=_rate("RATE_UPLOAD", "20/60"),
             verify_rate=_rate("RATE_VERIFY", "30/60"),
+            leave_rate=_rate("RATE_LEAVE", "120/60"),
             smtp_test_rate=_rate("RATE_SMTP_TEST", "5/60"),
             trust_proxy=_bool("TRUST_PROXY", False),
             trusted_proxies=proxies,

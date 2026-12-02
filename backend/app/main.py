@@ -16,6 +16,7 @@ from . import (
     routes_admin,
     routes_auth,
     routes_files,
+    routes_leave,
     routes_notifications,
     routes_onboarding,
     routes_wfengine,
@@ -23,6 +24,7 @@ from . import (
 )
 from .cleanup import CleanupThread
 from .config import Settings
+from .leave import seed_leave_types, seed_leave_workflow
 from .models import User, init_db, make_engine, make_session_factory
 from .security import RateLimiter, SecretBox, check_password_policy, hash_password
 from .wf_signing import register_w6_handlers
@@ -35,6 +37,7 @@ UPLOAD_PATHS = (
     "/api/signature-images",
     "/api/onboarding/signature-image/preview",
     "/api/onboarding/signature-image/save",
+    "/api/leave/attachments",
 )
 _TASK_DOC_UPLOAD_RE = re.compile(r"^/api/tasks/\d+/document$")
 SMALL_BODY = 1024 * 1024
@@ -69,6 +72,8 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
     db_tpl = sf()
     try:
         seed_builtin_templates(db_tpl, commit=True)
+        seed_leave_types(db_tpl, commit=True)
+        seed_leave_workflow(db_tpl, commit=True)
     finally:
         db_tpl.close()
     register_w6_handlers()
@@ -131,4 +136,5 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
     app.include_router(routes_notifications.router)
     app.include_router(routes_workflow.router)
     app.include_router(routes_wfengine.router)
+    app.include_router(routes_leave.router)
     return app
