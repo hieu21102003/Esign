@@ -23,7 +23,9 @@ def hash_password(password: str) -> str:
     return _ph.hash(password)
 
 
-def verify_password(pw_hash: str, password: str) -> bool:
+def verify_password(pw_hash: Optional[str], password: str) -> bool:
+    if not pw_hash:
+        return False
     try:
         return _ph.verify(pw_hash, password)
     except (VerificationError, InvalidHashError):

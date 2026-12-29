@@ -28,6 +28,16 @@
 		-Server
 	}
 
+	@auth path /auth/login /auth/callback /auth/logout /auth/backchannel-logout /auth/step-up/go
+	handle @auth {
+		reverse_proxy api:8000 {
+			header_up Host {host}
+			header_up X-Forwarded-Proto {scheme}
+			header_up X-Forwarded-For {remote_host}
+			header_up X-Real-IP {remote_host}
+		}
+	}
+
 	@api path /api/*
 	handle @api {
 		request_body {

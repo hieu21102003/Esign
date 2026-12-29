@@ -93,6 +93,21 @@ class Settings:
     onboarding_otp_ttl_minutes: int = 5
     onboarding_otp_reuse_minutes: int = 15
     onboarding_otp_max_attempts: int = 5
+    oidc_enabled: bool = False
+    oidc_issuer: str = ""
+    oidc_internal_url: str = ""
+    oidc_client_id: str = ""
+    oidc_client_secret: str = ""
+    oidc_redirect_uri: str = ""
+    oidc_post_logout_redirect_uri: str = "/"
+    session_token_enc_key: str = ""
+    oidc_idle_timeout_seconds: int = 1800
+    oidc_login_max_age_seconds: int = 1800
+    oidc_refresh_check_seconds: int = 300
+    oidc_http_timeout_seconds: float = 5.0
+    oidc_step_up_clock_skew_seconds: int = 10
+    oidc_step_up_proof_ttl_seconds: int = 300
+    oidc_loa2_acr_values: tuple[str, ...] = ("2", "loa2")
 
     @property
     def upload_dir(self) -> str:
@@ -150,4 +165,21 @@ class Settings:
             app_base_url=os.environ.get("APP_BASE_URL", "").strip(),
             terms_file=os.environ.get("TERMS_FILE", "").strip(),
             terms_version=os.environ.get("TERMS_VERSION", "").strip(),
+            oidc_enabled=_bool("OIDC_ENABLED", False),
+            oidc_issuer=os.environ.get("OIDC_ISSUER", "").strip().rstrip("/"),
+            oidc_internal_url=os.environ.get("OIDC_INTERNAL_URL", "").strip().rstrip("/"),
+            oidc_client_id=os.environ.get("OIDC_CLIENT_ID", "").strip(),
+            oidc_client_secret=read_secret_file_first("OIDC_CLIENT_SECRET", optional=True),
+            oidc_redirect_uri=os.environ.get("OIDC_REDIRECT_URI", "").strip(),
+            oidc_post_logout_redirect_uri=os.environ.get("OIDC_POST_LOGOUT_REDIRECT_URI", "/").strip() or "/",
+            session_token_enc_key=read_secret_file_first("SESSION_TOKEN_ENC_KEY", optional=True),
+            oidc_idle_timeout_seconds=max(60, int(os.environ.get("OIDC_IDLE_TIMEOUT_SECONDS", "1800"))),
+            oidc_login_max_age_seconds=max(60, int(os.environ.get("OIDC_LOGIN_MAX_AGE_SECONDS", "1800"))),
+            oidc_refresh_check_seconds=max(10, int(os.environ.get("OIDC_REFRESH_CHECK_SECONDS", "300"))),
+            oidc_http_timeout_seconds=max(1.0, float(os.environ.get("OIDC_HTTP_TIMEOUT_SECONDS", "5.0"))),
+            oidc_step_up_clock_skew_seconds=max(0, int(os.environ.get("OIDC_STEP_UP_CLOCK_SKEW_SECONDS", "10"))),
+            oidc_step_up_proof_ttl_seconds=max(30, int(os.environ.get("OIDC_STEP_UP_PROOF_TTL_SECONDS", "300"))),
+            oidc_loa2_acr_values=tuple(
+                x.strip() for x in os.environ.get("OIDC_LOA2_ACR_VALUES", "2,loa2").split(",") if x.strip()
+            ) or ("2", "loa2"),
         )

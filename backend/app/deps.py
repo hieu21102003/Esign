@@ -5,13 +5,26 @@ import hmac
 import ipaddress
 import socket
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 
 from fastapi import Depends, HTTPException, Request
 from sqlalchemy import select
 
-from .models import SessionRow, User, utcnow
+from .models import SessionRow, User, UserIdentity, utcnow
+from .oidc import OidcSessionRevokedError, refresh_oidc_session
 from .security import token_id
 from .terms import load_terms
+
+
+def _now_dt(request: Request) -> datetime:
+    clock = getattr(request.app.state, "clock", None)
+    if clock is not None:
+        return datetime.fromtimestamp(float(clock()), tz=timezone.utc).replace(tzinfo=None)
+    return utcnow()
+
+
+def user_has_oidc_identity(db, user_id: int) -> bool:
+    return db.scalar(select(UserIdentity.id).where(UserIdentity.user_id == user_id).limit(1)) is not None
 
 COOKIE = "esign_sid"
 SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
@@ -84,11 +97,13 @@ class Ctx:
 
 def require_session(request: Request, db=Depends(get_db)) -> Ctx:
     """Cần phiên hợp lệ (có thể chưa qua 2FA). Với method thay đổi dữ liệu: bắt buộc CSRF token."""
+    st = request.app.state.settings
     token = request.cookies.get(COOKIE)
     if not token:
         raise HTTPException(401, "Chưa đăng nhập")
+    now_dt = _now_dt(request)
     sess = db.get(SessionRow, token_id(token))
-    if sess is None or sess.expires_at <= utcnow():
+    if sess is None or sess.expires_at <= now_dt:
         if sess is not None:
             db.delete(sess)
             db.commit()
@@ -96,6 +111,34 @@ def require_session(request: Request, db=Depends(get_db)) -> Ctx:
     user = db.get(User, sess.user_id)
     if user is None or not user.is_active:
         raise HTTPException(401, "Tài khoản không hợp lệ")
+    if sess.auth_method == "oidc":
+        if not st.oidc_enabled:
+            db.delete(sess)
+            db.commit()
+            raise HTTPException(401, "Đăng nhập SSO đã bị tắt")
+        last_act = sess.last_activity_at or sess.created_at
+        if last_act is not None and (now_dt - last_act) > timedelta(seconds=st.oidc_idle_timeout_seconds):
+            db.delete(sess)
+            db.commit()
+            raise HTTPException(401, "Phiên SSO đã hết hạn do không hoạt động (idle 30 phút)")
+        try:
+            refresh_oidc_session(
+                db,
+                sess,
+                user,
+                settings=st,
+                oidc_client=request.app.state.oidc_client,
+                cipher=request.app.state.oidc_cipher,
+                now_dt=now_dt,
+                force=False,
+                require_live=False,
+            )
+        except OidcSessionRevokedError:
+            db.delete(sess)
+            db.commit()
+            raise HTTPException(401, "Phiên SSO đã bị thu hồi từ IAM")
+        sess.last_activity_at = now_dt
+        db.commit()
     if request.method not in SAFE_METHODS:
         sent = request.headers.get("x-csrf-token", "")
         if not sent or not hmac.compare_digest(sent.encode(), sess.csrf_token.encode()):
@@ -132,7 +175,24 @@ def require_mfa(request: Request, ctx: Ctx = Depends(require_mfa_only)) -> Ctx:
     return ctx
 
 
-def require_admin(ctx: Ctx = Depends(require_mfa)) -> Ctx:
+def require_admin(request: Request, ctx: Ctx = Depends(require_mfa), db=Depends(get_db)) -> Ctx:
+    if ctx.sess.auth_method == "oidc":
+        try:
+            refresh_oidc_session(
+                db,
+                ctx.sess,
+                ctx.user,
+                settings=request.app.state.settings,
+                oidc_client=request.app.state.oidc_client,
+                cipher=request.app.state.oidc_cipher,
+                now_dt=_now_dt(request),
+                force=True,
+                require_live=True,
+            )
+        except OidcSessionRevokedError:
+            db.delete(ctx.sess)
+            db.commit()
+            raise HTTPException(401, "Phiên SSO đã bị thu hồi từ IAM")
     if ctx.user.role != "admin":
         raise HTTPException(403, "Chỉ quản trị viên")
     return ctx

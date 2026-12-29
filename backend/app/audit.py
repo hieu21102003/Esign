@@ -2,9 +2,12 @@
 from __future__ import annotations
 
 import json
+import logging
 from typing import Any, Mapping, Optional
 
 from .models import AuditLog
+
+_audit_logger = logging.getLogger("esign.audit")
 
 
 def audit(db, ip: str, action: str, *, user=None, username: str = "", status: str = "ok",
@@ -32,6 +35,25 @@ def audit(db, ip: str, action: str, *, user=None, username: str = "", status: st
     db.add(row)
     if commit:
         db.commit()
+    try:
+        meta_obj = metadata if metadata is not None else (json.loads(meta_str) if meta_str else None)
+    except ValueError:
+        meta_obj = None
+    _audit_logger.info(
+        json.dumps(
+            {
+                "audit": row.action,
+                "status": row.status,
+                "ip": row.ip,
+                "user_id": row.user_id,
+                "username": row.username,
+                "detail": row.detail,
+                "metadata": meta_obj,
+            },
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
+    )
     return row
 
 

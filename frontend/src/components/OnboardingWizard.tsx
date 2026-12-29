@@ -2,6 +2,9 @@ import React, { useEffect, useRef, useState } from "react";
 import {
   ApiError,
   apiJson,
+  clearStepUpToken,
+  getStepUpToken,
+  startOidcStepUp,
   type ManagerSuggestion,
   type MeResponse,
   type OnboardingStatus,
@@ -207,6 +210,7 @@ export function OnboardingWizard({ me, onCompleted, onLogout }: Props) {
         method: "POST",
         body: JSON.stringify(body),
       });
+      if (status?.otp_method === "oidc_step_up") clearStepUpToken();
       setStatus(st);
       if (!st.onboarding_required) {
         await onCompleted();
@@ -545,6 +549,27 @@ export function OnboardingWizard({ me, onCompleted, onLogout }: Props) {
                   </div>
                 )}
 
+                {status.otp_method === "oidc_step_up" && (
+                  <div className="stack" data-testid="onboarding-terms-stepup-box">
+                    <div className={getStepUpToken() ? "alert ok" : "muted"}>
+                      {getStepUpToken()
+                        ? "Đã xác thực MFA mức 2 (IAM LoA2) — bạn có thể bấm Xác nhận điều khoản."
+                        : "Tài khoản SSO xác nhận điều khoản bằng xác thực MFA mức 2 (step-up) trên IAM."}
+                    </div>
+                    {!getStepUpToken() && (
+                      <button
+                        type="button"
+                        className="btn small"
+                        disabled={busy}
+                        onClick={() => startOidcStepUp("onboarding_terms")}
+                        data-testid="onboarding-terms-stepup-btn"
+                      >
+                        Xác thực MFA mức 2 (IAM)
+                      </button>
+                    )}
+                  </div>
+                )}
+
                 {status.otp_method === "none" && (
                   <div className="alert error">
                     Tài khoản chưa bật 2FA TOTP và hệ thống chưa cấu hình SMTP để gửi OTP email. Vui lòng liên hệ quản trị viên.
@@ -562,7 +587,13 @@ export function OnboardingWizard({ me, onCompleted, onLogout }: Props) {
                   <button
                     type="submit"
                     className="btn primary"
-                    disabled={busy || !scrolledToBottom || !agreed || status.otp_method === "none"}
+                    disabled={
+                      busy ||
+                      !scrolledToBottom ||
+                      !agreed ||
+                      status.otp_method === "none" ||
+                      (status.otp_method === "oidc_step_up" && !getStepUpToken())
+                    }
                     data-testid="onboarding-terms-confirm"
                   >
                     {busy ? "Đang xác nhận..." : "Xác nhận điều khoản"}
@@ -763,7 +794,26 @@ export function OnboardingWizard({ me, onCompleted, onLogout }: Props) {
 
                     {status.otp_reuse_valid && !forceOtp ? (
                       <div className="alert ok" data-testid="onboarding-otp-reused-notice">
-                        Dùng lại xác thực OTP từ Bước 2 (còn hiệu lực trong {status.otp_reuse_minutes} phút) — không cần nhập lại OTP.
+                        Dùng lại xác thực MFA từ Bước 2 (còn hiệu lực trong {status.otp_reuse_minutes} phút) — không cần xác thực lại.
+                      </div>
+                    ) : status.otp_method === "oidc_step_up" ? (
+                      <div className="stack" data-testid="onboarding-complete-stepup-box">
+                        <div className={getStepUpToken() ? "alert ok" : "muted"}>
+                          {getStepUpToken()
+                            ? "Đã xác thực MFA mức 2 (IAM LoA2) — sẵn sàng đặt PIN và kích hoạt."
+                            : "Phiên xác thực step-up đã hết hạn — vui lòng xác thực lại MFA mức 2 trên IAM."}
+                        </div>
+                        {!getStepUpToken() && (
+                          <button
+                            type="button"
+                            className="btn small"
+                            disabled={busy}
+                            onClick={() => startOidcStepUp("onboarding_pin")}
+                            data-testid="onboarding-complete-stepup-btn"
+                          >
+                            Xác thực MFA mức 2 (IAM)
+                          </button>
+                        )}
                       </div>
                     ) : (
                       <div className="row wrap">

@@ -18,6 +18,7 @@ from .audit import audit
 from .deps import Ctx, get_db, rate_limit, require_mfa_only, user_needs_onboarding
 from .models import (
     Certificate,
+    OidcStepUp,
     OnboardingOtp,
     RecoveryCode,
     StoredFile,
@@ -27,6 +28,7 @@ from .models import (
     utcnow,
 )
 from .notifications import dispatch_emails, send_email_smtp
+from .oidc import assert_step_up_valid, consume_step_up
 from .pin import apply_signing_pin, now_from_request
 from .pki_helpers import clean_cn, clean_email, next_key_ref
 from .routes_auth import _check_locked, _register_failure
@@ -92,7 +94,10 @@ def _status_payload(db, request: Request, ctx: Ctx, u: User) -> dict:
     has_pin = bool(u.signing_pin_hash)
     cert = _active_user_cert(db, u.id)
     smtp_avail = bool((st.smtp_host or "").strip())
-    otp_method = "totp" if u.totp_enabled else ("email_otp" if smtp_avail else "none")
+    if ctx.sess.auth_method == "oidc":
+        otp_method = "oidc_step_up"
+    else:
+        otp_method = "totp" if u.totp_enabled else ("email_otp" if smtp_avail else "none")
     otp_reuse_valid = bool(
         u.onboarding_otp_verified_at is not None
         and u.onboarding_otp_session_id == ctx.sess.id
@@ -133,6 +138,7 @@ def _status_payload(db, request: Request, ctx: Ctx, u: User) -> dict:
         "accepted_terms_version": u.accepted_terms_version,
         "terms_accepted": terms_ok,
         "otp_method": otp_method,
+        "auth_method": ctx.sess.auth_method or "local",
         "smtp_available": smtp_avail,
         "has_signature_image": has_sig,
         "signature_image_file_id": u.signature_image_file_id if has_sig else None,
@@ -342,6 +348,8 @@ def send_onboarding_email_otp(request: Request, ctx: Ctx = Depends(require_mfa_o
     u = db.get(User, ctx.user.id)
     if u is None or not u.is_active:
         raise HTTPException(401, "Phiên không hợp lệ")
+    if ctx.sess.auth_method == "oidc":
+        raise HTTPException(400, "Tài khoản SSO xác thực bằng step-up IAM LoA2, không dùng OTP email")
     if u.totp_enabled:
         raise HTTPException(400, "Tài khoản đang bật TOTP, vui lòng dùng mã từ ứng dụng xác thực")
     if not (st.smtp_host or "").strip():
@@ -400,9 +408,17 @@ def accept_onboarding_terms(
     if not body.scrolled_to_bottom or not body.agreed:
         raise HTTPException(400, "Vui lòng cuộn đọc hết điều khoản và đánh dấu đồng ý")
 
-    otp_method = _verify_otp(
-        db, request, st, u, ctx.ip, body.otp_code, body.recovery_code, fail_action="onboarding_terms_denied"
-    )
+    if ctx.sess.auth_method == "oidc":
+        step_up = assert_step_up_valid(
+            db, request, ctx, action="onboarding_terms",
+            allowed_actions=("onboarding_terms", "pin_set"),
+        )
+        otp_method = "oidc_step_up"
+        consume_step_up(db, step_up, now_from_request(request)[1])
+    else:
+        otp_method = _verify_otp(
+            db, request, st, u, ctx.ip, body.otp_code, body.recovery_code, fail_action="onboarding_terms_denied"
+        )
     _, now_dt = now_from_request(request)
     ua = (request.headers.get("user-agent") or "")[:500]
     db.add(TermsAcceptance(
@@ -534,6 +550,7 @@ def complete_onboarding(
     _, now_dt = now_from_request(request)
     need_pin = not bool(u.signing_pin_hash)
     otp_via = "existing_pin"
+    complete_step_up_id: Optional[str] = None
 
     if need_pin:
         reuse_valid = (
@@ -541,14 +558,26 @@ def complete_onboarding(
             and u.onboarding_otp_session_id == ctx.sess.id
             and (now_dt - u.onboarding_otp_verified_at) <= timedelta(minutes=st.onboarding_otp_reuse_minutes)
         )
-        has_explicit_otp = bool((body.otp_code or "").strip() or (body.recovery_code or "").strip())
-        if reuse_valid and not has_explicit_otp:
-            otp_via = "onboarding_otp_reuse"
+        if ctx.sess.auth_method == "oidc":
+            has_step_up_hdr = bool((request.headers.get("x-step-up-token") or "").strip())
+            if reuse_valid and not has_step_up_hdr:
+                otp_via = "oidc_step_up_reuse"
+            else:
+                su = assert_step_up_valid(
+                    db, request, ctx, action="pin_set",
+                    allowed_actions=("pin_set", "onboarding_pin"),
+                )
+                complete_step_up_id = su.id
+                otp_via = "oidc_step_up"
         else:
-            otp_via = _verify_otp(
-                db, request, st, u, ctx.ip, body.otp_code, body.recovery_code,
-                fail_action="pin_change_denied", otp_required_header=True,
-            )
+            has_explicit_otp = bool((body.otp_code or "").strip() or (body.recovery_code or "").strip())
+            if reuse_valid and not has_explicit_otp:
+                otp_via = "onboarding_otp_reuse"
+            else:
+                otp_via = _verify_otp(
+                    db, request, st, u, ctx.ip, body.otp_code, body.recovery_code,
+                    fail_action="pin_change_denied", otp_required_header=True,
+                )
 
         err = check_signing_pin_policy(body.new_pin, u.password_hash)
         if err:
@@ -567,6 +596,10 @@ def complete_onboarding(
     try:
         if need_pin:
             apply_signing_pin(u, body.new_pin, now_dt)
+            if complete_step_up_id is not None:
+                su = db.get(OidcStepUp, complete_step_up_id)
+                if su is not None:
+                    consume_step_up(db, su, now_dt)
             audit(db, ctx.ip, "pin_set", user=u, detail=f"via={otp_via}", commit=False)
 
         if issued_cert_info is not None and issued_key_ref is not None:
