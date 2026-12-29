@@ -9,8 +9,9 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 
 from .audit import audit
-from .deps import COOKIE, Ctx, find_user, get_db, rate_limit, require_mfa, require_session, client_ip, user_needs_onboarding
-from .models import RecoveryCode, SessionRow, User, utcnow
+from .deps import COOKIE, Ctx, find_user, get_db, rate_limit, require_mfa, require_session, client_ip, user_has_oidc_identity, user_needs_onboarding
+from .models import OidcStepUp, RecoveryCode, SessionRow, User, UserIdentity, utcnow
+from .oidc import assert_step_up_valid, consume_step_up
 from .pin import apply_signing_pin, now_from_request
 from .security import (DUMMY_HASH, check_password_policy, hash_password,
                        new_recovery_codes, new_token, normalize_recovery, token_id, totp_check,
@@ -90,6 +91,12 @@ def _check_locked(request: Request, db, user: User, ip: str) -> None:
                             headers={"Retry-After": str(wait)})
 
 
+@router.get("/config")
+def auth_config(request: Request):
+    st = request.app.state.settings
+    return {"oidc_enabled": bool(st.oidc_enabled)}
+
+
 @router.post("/login")
 def login(body: LoginIn, request: Request, response: Response, db=Depends(get_db)):
     st = request.app.state.settings
@@ -101,8 +108,20 @@ def login(body: LoginIn, request: Request, response: Response, db=Depends(get_db
         verify_password(DUMMY_HASH, body.password)  # đồng đều thời gian, không lộ user tồn tại
         audit(db, ip, "login_failed", username=body.username.strip().lower()[:64], status="denied")
         raise HTTPException(401, "Sai tài khoản hoặc mật khẩu")
+    if st.oidc_enabled:
+        ident = db.scalar(select(UserIdentity).where(UserIdentity.user_id == user.id).limit(1))
+        if ident is not None:
+            audit(
+                db, ip, "login_local_blocked_sso", user=user, status="denied",
+                detail="sso_required",
+                metadata={"iss": ident.issuer, "sub": ident.subject, "reason": "sso_required"},
+            )
+            raise HTTPException(
+                403,
+                "Tài khoản đã liên kết SSO. Vui lòng sử dụng nút 'Đăng nhập SSO nhân viên'.",
+            )
     _check_locked(request, db, user, ip)
-    if not verify_password(user.password_hash, body.password):
+    if not user.password_hash or not verify_password(user.password_hash, body.password):
         _register_failure(db, st, user)
         audit(db, ip, "login_failed", user=user, status="denied")
         raise HTTPException(401, "Sai tài khoản hoặc mật khẩu")
@@ -112,7 +131,7 @@ def login(body: LoginIn, request: Request, response: Response, db=Depends(get_db
 
 
 @router.get("/me")
-def me(request: Request, ctx: Ctx = Depends(require_session)):
+def me(request: Request, ctx: Ctx = Depends(require_session), db=Depends(get_db)):
     u = ctx.user
     st = request.app.state.settings
     _, now_dt = now_from_request(request)
@@ -130,6 +149,10 @@ def me(request: Request, ctx: Ctx = Depends(require_session)):
         "role": u.role,
         "mfa_verified": ctx.sess.mfa_verified,
         "totp_enrolled": u.totp_enabled,
+        "auth_method": ctx.sess.auth_method or "local",
+        "oidc_enabled": bool(st.oidc_enabled),
+        "has_oidc_identity": user_has_oidc_identity(db, u.id),
+        "iam_reachable": ctx.sess.iam_status != "unreachable",
         "csrf_token": ctx.sess.csrf_token,
         "onboarding_completed": u.onboarding_completed_at is not None,
         "onboarding_required": needs_onb if ctx.sess.mfa_verified else False,
@@ -141,11 +164,20 @@ def me(request: Request, ctx: Ctx = Depends(require_session)):
 
 @router.post("/logout")
 def logout(request: Request, response: Response, ctx: Ctx = Depends(require_session), db=Depends(get_db)):
+    from .routes_oidc import build_logout_url
+
+    logout_url = None
+    action = "logout"
+    meta = None
+    if ctx.sess.auth_method == "oidc":
+        action = "oidc_logout"
+        meta = {"iss": ctx.sess.oidc_issuer, "sub": ctx.sess.oidc_sub, "sid": ctx.sess.oidc_sid}
+        logout_url = build_logout_url(request, ctx.sess)
     db.delete(ctx.sess)
     db.commit()
     response.delete_cookie(COOKIE, path="/")
-    audit(db, ctx.ip, "logout", user=ctx.user)
-    return {"ok": True}
+    audit(db, ctx.ip, action, user=ctx.user, metadata=meta)
+    return {"ok": True, **({"logout_url": logout_url} if logout_url else {})}
 
 
 @router.post("/totp/setup")
@@ -226,6 +258,8 @@ def totp_verify(body: VerifyIn, request: Request, response: Response, ctx: Ctx =
 @router.post("/password")
 def change_password(body: PasswordIn, request: Request, ctx: Ctx = Depends(require_mfa), db=Depends(get_db)):
     st = request.app.state.settings
+    if (st.oidc_enabled and user_has_oidc_identity(db, ctx.user.id)) or not ctx.user.password_hash:
+        raise HTTPException(403, "Tài khoản sử dụng SSO, vui lòng đổi mật khẩu trên hệ thống IAM")
     if not verify_password(ctx.user.password_hash, body.current_password):
         audit(db, ctx.ip, "password_change", user=ctx.user, status="denied")
         raise HTTPException(401, "Mật khẩu hiện tại không đúng")
@@ -255,6 +289,34 @@ def set_signing_pin(
     if u is None or not u.is_active:
         raise HTTPException(401, "Phiên không hợp lệ")
     rate_limit(request, "pin-set", str(u.id), st.login_rate)
+
+    if ctx.sess.auth_method == "oidc":
+        step_up = assert_step_up_valid(db, request, ctx, action="pin_set")
+        _, now_dt = now_from_request(request)
+        try:
+            had_pin = apply_signing_pin(u, body.new_pin, now_dt)
+        except HTTPException:
+            db.rollback()
+            raise
+        fresh_step_up = db.get(OidcStepUp, step_up.id)
+        if fresh_step_up is not None:
+            consume_step_up(db, fresh_step_up, now_dt)
+        u.failed_attempts, u.locked_until = 0, None
+        audit(
+            db, ctx.ip, "pin_change" if had_pin else "pin_set", user=u,
+            detail="via=oidc_step_up",
+            metadata={
+                "via": "oidc_step_up",
+                "action": "pin_set",
+                "iss": ctx.sess.oidc_issuer,
+                "sub": ctx.sess.oidc_sub,
+                "acr": fresh_step_up.verified_acr if fresh_step_up else None,
+                "auth_time": fresh_step_up.verified_auth_time if fresh_step_up else None,
+            },
+            commit=False,
+        )
+        db.commit()
+        return {"ok": True, **_pin_status_out(u, now_dt)}
 
     if not u.totp_enabled or not u.totp_secret_enc:
         raise HTTPException(409, "Tài khoản chưa kích hoạt TOTP 2FA")

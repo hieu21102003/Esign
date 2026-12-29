@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import QRCode from "qrcode";
 import { apiJson, setCsrfToken } from "../lib/api";
 
@@ -9,6 +9,7 @@ interface Props {
 
 export function LoginView({ initialStep = "login", onAuthed }: Props) {
   const [step, setStep] = useState<"login" | "totp_setup" | "totp_verify" | "recovery_saved">(initialStep);
+  const [oidcEnabled, setOidcEnabled] = useState(false);
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [code, setCode] = useState("");
@@ -18,6 +19,23 @@ export function LoginView({ initialStep = "login", onAuthed }: Props) {
   const [recoveryCodes, setRecoveryCodes] = useState<string[]>([]);
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    fetch("/api/auth/config", { credentials: "same-origin" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((cfg) => {
+        if (active && cfg && typeof cfg.oidc_enabled === "boolean") {
+          setOidcEnabled(cfg.oidc_enabled);
+        }
+      })
+      .catch(() => {
+        // ignore config probe errors; local form remains usable
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   async function handleLogin(e: React.FormEvent) {
     e.preventDefault();
@@ -95,7 +113,19 @@ export function LoginView({ initialStep = "login", onAuthed }: Props) {
         {err && <div className="alert error" role="alert">{err}</div>}
 
         {step === "login" && (
-          <form onSubmit={handleLogin} className="stack">
+          <div className="stack">
+            {oidcEnabled && (
+              <div className="stack" data-testid="sso-login-box">
+                <a href="/auth/login" className="btn primary" style={{ textAlign: "center", textDecoration: "none" }} data-testid="sso-login-btn">
+                  Đăng nhập SSO nhân viên
+                </a>
+                <p className="muted" style={{ margin: 0, fontSize: 12 }}>
+                  Nhân viên đã liên kết IAM bắt buộc đăng nhập qua SSO (mật khẩu cục bộ bị chặn 403).
+                </p>
+                <hr style={{ width: "100%", border: 0, borderTop: "1px solid var(--border, #e2e8f0)", margin: "4px 0" }} />
+              </div>
+            )}
+            <form onSubmit={handleLogin} className="stack">
             <label className="field">
               <span>Tên đăng nhập</span>
               <input
@@ -119,6 +149,7 @@ export function LoginView({ initialStep = "login", onAuthed }: Props) {
               {busy ? "Đang kiểm tra..." : "Đăng nhập"}
             </button>
           </form>
+          </div>
         )}
 
         {step === "totp_setup" && (

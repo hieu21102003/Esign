@@ -60,7 +60,7 @@ class User(Base):
     username: Mapped[str] = mapped_column(String(64), unique=True, index=True)
     display_name: Mapped[str] = mapped_column(String(120), default="")
     email: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
-    password_hash: Mapped[str] = mapped_column(String(255))
+    password_hash: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     role: Mapped[str] = mapped_column(String(16), default="user")  # admin | user
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
     totp_secret_enc: Mapped[Optional[str]] = mapped_column(Text, nullable=True)  # Fernet
@@ -97,6 +97,18 @@ class RecoveryCode(Base):
     used_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
 
 
+class UserIdentity(Base):
+    """Liên kết thủ công định danh OIDC (issuer, subject) -> users.id. Không ghép theo email."""
+    __tablename__ = "user_identities"
+    __table_args__ = (UniqueConstraint("issuer", "subject", name="uq_user_identities_iss_sub"),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    issuer: Mapped[str] = mapped_column(String(512))
+    subject: Mapped[str] = mapped_column(String(255))
+    linked_by: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
 class SessionRow(Base):
     __tablename__ = "sessions"
     id: Mapped[str] = mapped_column(String(64), primary_key=True)  # sha256(token); token chỉ nằm ở cookie
@@ -106,6 +118,38 @@ class SessionRow(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     expires_at: Mapped[datetime] = mapped_column(DateTime)
     ip: Mapped[str] = mapped_column(String(64), default="")
+    auth_method: Mapped[str] = mapped_column(String(16), default="local")
+    oidc_issuer: Mapped[Optional[str]] = mapped_column(String(512), nullable=True)
+    oidc_sub: Mapped[Optional[str]] = mapped_column(String(255), nullable=True, index=True)
+    oidc_sid: Mapped[Optional[str]] = mapped_column(String(255), nullable=True, index=True)
+    access_token_enc: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    refresh_token_enc: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    id_token_enc: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    last_activity_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    last_iam_verified_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    iam_status: Mapped[str] = mapped_column(String(16), default="ok")
+    auth_time: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    acr: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+
+
+class OidcStepUp(Base):
+    """Bằng chứng step-up LoA2 gắn chặt với session, intent thao tác và step_up_requested_at."""
+    __tablename__ = "oidc_step_ups"
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    session_id: Mapped[str] = mapped_column(ForeignKey("sessions.id", ondelete="CASCADE"), index=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    action: Mapped[str] = mapped_column(String(32))
+    target_ref: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
+    state_hash: Mapped[str] = mapped_column(String(64), index=True)
+    nonce: Mapped[str] = mapped_column(String(64))
+    code_verifier_enc: Mapped[str] = mapped_column(Text)
+    return_to: Mapped[str] = mapped_column(String(500), default="/")
+    requested_at: Mapped[int] = mapped_column(Integer)
+    expires_at: Mapped[datetime] = mapped_column(DateTime)
+    verified_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    verified_auth_time: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    verified_acr: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    used_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
 
 
 class Certificate(Base):
@@ -574,6 +618,38 @@ def migrate_db(engine) -> None:
             stmts.append("ALTER TABLE users ADD COLUMN onboarding_otp_verified_at TIMESTAMP")
         if "onboarding_otp_session_id" not in cols["users"]:
             stmts.append("ALTER TABLE users ADD COLUMN onboarding_otp_session_id VARCHAR(64)")
+        if engine.dialect.name == "postgresql":
+            for col_meta in insp.get_columns("users"):
+                if col_meta["name"] == "password_hash" and not col_meta.get("nullable", True):
+                    stmts.append("ALTER TABLE users ALTER COLUMN password_hash DROP NOT NULL")
+                    break
+    if "sessions" in tables:
+        if "auth_method" not in cols["sessions"]:
+            stmts.append("ALTER TABLE sessions ADD COLUMN auth_method VARCHAR(16) NOT NULL DEFAULT 'local'")
+        if "oidc_issuer" not in cols["sessions"]:
+            stmts.append("ALTER TABLE sessions ADD COLUMN oidc_issuer VARCHAR(512)")
+        if "oidc_sub" not in cols["sessions"]:
+            stmts.append("ALTER TABLE sessions ADD COLUMN oidc_sub VARCHAR(255)")
+        if "oidc_sid" not in cols["sessions"]:
+            stmts.append("ALTER TABLE sessions ADD COLUMN oidc_sid VARCHAR(255)")
+        if "access_token_enc" not in cols["sessions"]:
+            stmts.append("ALTER TABLE sessions ADD COLUMN access_token_enc TEXT")
+        if "refresh_token_enc" not in cols["sessions"]:
+            stmts.append("ALTER TABLE sessions ADD COLUMN refresh_token_enc TEXT")
+        if "id_token_enc" not in cols["sessions"]:
+            stmts.append("ALTER TABLE sessions ADD COLUMN id_token_enc TEXT")
+        if "last_activity_at" not in cols["sessions"]:
+            stmts.append("ALTER TABLE sessions ADD COLUMN last_activity_at TIMESTAMP")
+        if "last_iam_verified_at" not in cols["sessions"]:
+            stmts.append("ALTER TABLE sessions ADD COLUMN last_iam_verified_at TIMESTAMP")
+        if "iam_status" not in cols["sessions"]:
+            stmts.append("ALTER TABLE sessions ADD COLUMN iam_status VARCHAR(16) NOT NULL DEFAULT 'ok'")
+        if "auth_time" not in cols["sessions"]:
+            stmts.append("ALTER TABLE sessions ADD COLUMN auth_time INTEGER")
+        if "acr" not in cols["sessions"]:
+            stmts.append("ALTER TABLE sessions ADD COLUMN acr VARCHAR(64)")
+        stmts.append("CREATE INDEX IF NOT EXISTS ix_sessions_oidc_sub ON sessions (oidc_sub)")
+        stmts.append("CREATE INDEX IF NOT EXISTS ix_sessions_oidc_sid ON sessions (oidc_sid)")
     if "files" in tables and "is_workflow" not in cols["files"]:
         stmts.append("ALTER TABLE files ADD COLUMN is_workflow BOOLEAN NOT NULL DEFAULT FALSE")
     if "audit_logs" in tables:

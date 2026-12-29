@@ -18,7 +18,7 @@ import { WorkflowBoardView } from "./components/wf/WorkflowBoardView";
 import { WorkflowBuilderView } from "./components/wf/WorkflowBuilderView";
 import { WorkflowPeopleView } from "./components/wf/WorkflowPeopleView";
 import { WorkflowsListView } from "./components/wf/WorkflowsListView";
-import { apiJson, setCsrfToken, type MeResponse, type StoredFile } from "./lib/api";
+import { apiJson, clearStepUpToken, setCsrfToken, setStepUpToken, type MeResponse, type StoredFile } from "./lib/api";
 import { fetchLeaveRequestByTask } from "./lib/leaveApi";
 import { navigateTo, parseRoute, type AppRoute } from "./lib/router";
 import { useVisibilityPolling } from "./lib/usePolling";
@@ -72,6 +72,17 @@ export function App() {
   }, []);
 
   useEffect(() => {
+    if (typeof window !== "undefined") {
+      const sp = new URLSearchParams(window.location.search);
+      const suid = sp.get("step_up_id");
+      if (suid) {
+        setStepUpToken(suid);
+        sp.delete("step_up_id");
+        sp.delete("step_up_action");
+        const q = sp.toString();
+        window.history.replaceState({}, "", `${window.location.pathname}${q ? `?${q}` : ""}`);
+      }
+    }
     refreshMe();
   }, [refreshMe]);
 
@@ -148,13 +159,21 @@ export function App() {
   }
 
   async function handleLogout() {
+    let logoutUrl = "";
     try {
-      await apiJson("/api/auth/logout", { method: "POST" });
+      const res = await apiJson<{ ok: boolean; logout_url?: string }>("/api/auth/logout", { method: "POST" });
+      if (res && typeof res.logout_url === "string") {
+        logoutUrl = res.logout_url;
+      }
     } catch {
       // ignore
     }
+    clearStepUpToken();
     setCsrfToken("");
     setMe(null);
+    if (logoutUrl) {
+      window.location.assign(logoutUrl);
+    }
   }
 
   if (loading) {

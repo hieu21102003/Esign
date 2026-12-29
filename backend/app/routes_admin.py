@@ -32,6 +32,7 @@ from .models import (
     Todo,
     User,
     UserCertificate,
+    UserIdentity,
     Workflow,
     WorkflowStep,
     utcnow,
@@ -48,12 +49,18 @@ KEY_REF_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 class UserIn(BaseModel):
     username: str = Field(max_length=64)
-    password: str = Field(max_length=256)
+    password: Optional[str] = Field(None, max_length=256)
+    sso_only: bool = False
     display_name: str = Field("", max_length=120)
     email: Optional[str] = Field(None, max_length=255)
     role: Literal["admin", "user"] = "user"
     issue_cert: bool = False
     cert_days: int = Field(365, ge=1, le=1825)
+
+
+class IdentityLinkIn(BaseModel):
+    issuer: str = Field(min_length=1, max_length=512)
+    subject: str = Field(min_length=1, max_length=255)
 
 
 class IssueUserCertIn(BaseModel):
@@ -107,9 +114,14 @@ def create_user(body: UserIn, request: Request, ctx: Ctx = Depends(require_admin
     username = body.username.strip().lower()
     if not USERNAME_RE.match(username):
         raise HTTPException(400, "Username chỉ gồm a-z 0-9 . _ - (2-64 ký tự)")
-    err = check_password_policy(body.password, st.min_password_length)
-    if err:
-        raise HTTPException(400, err)
+    pw_hash: Optional[str] = None
+    if not body.sso_only:
+        if not body.password:
+            raise HTTPException(400, "Mật khẩu bắt buộc nếu không tạo tài khoản chỉ dùng SSO")
+        err = check_password_policy(body.password, st.min_password_length)
+        if err:
+            raise HTTPException(400, err)
+        pw_hash = hash_password(body.password)
     if db.scalar(select(User).where(User.username == username)):
         raise HTTPException(409, "Username đã tồn tại")
     email = clean_email(body.email)
@@ -125,7 +137,7 @@ def create_user(body: UserIn, request: Request, ctx: Ctx = Depends(require_admin
         issued_cert = ca_issue(st, key_ref, cn, body.cert_days)
 
     u = User(username=username, display_name=display_name, email=email,
-             password_hash=hash_password(body.password), role=body.role)
+             password_hash=pw_hash, role=body.role)
     db.add(u)
     db.flush()
 
@@ -507,3 +519,69 @@ def read_audit(limit: int = 100, offset: int = 0, action: str = "", document_id:
              "document_id": a.document_id, "task_id": a.task_id, "workflow_id": a.workflow_id,
              "metadata_json": a.metadata_json}
             for a in db.scalars(q)]
+
+
+@router.get("/users/{uid}/identities")
+def list_user_identities(uid: int, ctx: Ctx = Depends(require_admin), db=Depends(get_db)):
+    _get_user(db, uid)
+    rows = db.scalars(select(UserIdentity).where(UserIdentity.user_id == uid).order_by(UserIdentity.id))
+    return [
+        {
+            "id": r.id,
+            "user_id": r.user_id,
+            "issuer": r.issuer,
+            "subject": r.subject,
+            "linked_by": r.linked_by,
+            "created_at": r.created_at.isoformat(),
+        }
+        for r in rows
+    ]
+
+
+@router.post("/users/{uid}/identities", status_code=201)
+def link_user_identity(uid: int, body: IdentityLinkIn, ctx: Ctx = Depends(require_admin), db=Depends(get_db)):
+    u = _get_user(db, uid)
+    issuer = body.issuer.strip().rstrip("/")
+    subject = body.subject.strip()
+    if not issuer or not subject:
+        raise HTTPException(400, "issuer và subject không được để trống")
+    dup = db.scalar(
+        select(UserIdentity).where(UserIdentity.issuer == issuer, UserIdentity.subject == subject)
+    )
+    if dup is not None:
+        raise HTTPException(409, "Định danh (issuer, subject) này đã được liên kết với người dùng khác")
+    row = UserIdentity(user_id=u.id, issuer=issuer, subject=subject, linked_by=ctx.user.username)
+    db.add(row)
+    audit(
+        db, ctx.ip, "identity_linked", user=ctx.user,
+        detail=f"target={u.username}",
+        metadata={"target_user_id": u.id, "iss": issuer, "sub": subject},
+        commit=False,
+    )
+    db.commit()
+    return {
+        "id": row.id,
+        "user_id": row.user_id,
+        "issuer": row.issuer,
+        "subject": row.subject,
+        "linked_by": row.linked_by,
+        "created_at": row.created_at.isoformat(),
+    }
+
+
+@router.delete("/users/{uid}/identities/{ident_id}")
+def unlink_user_identity(uid: int, ident_id: int, ctx: Ctx = Depends(require_admin), db=Depends(get_db)):
+    u = _get_user(db, uid)
+    row = db.scalar(select(UserIdentity).where(UserIdentity.id == ident_id, UserIdentity.user_id == uid))
+    if row is None:
+        raise HTTPException(404, "Không tìm thấy liên kết định danh")
+    issuer, subject = row.issuer, row.subject
+    db.delete(row)
+    audit(
+        db, ctx.ip, "identity_unlinked", user=ctx.user,
+        detail=f"target={u.username}",
+        metadata={"target_user_id": u.id, "iss": issuer, "sub": subject},
+        commit=False,
+    )
+    db.commit()
+    return {"ok": True}

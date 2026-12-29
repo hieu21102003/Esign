@@ -183,6 +183,16 @@ services:
       SMTP_FROM: ${SMTP_FROM:-}
       SMTP_TLS: ${SMTP_TLS:-true}
       APP_BASE_URL: ${APP_BASE_URL:-}
+      OIDC_ENABLED: ${OIDC_ENABLED:-false}
+      OIDC_ISSUER: ${OIDC_ISSUER:-}
+      OIDC_INTERNAL_URL: ${OIDC_INTERNAL_URL:-}
+      OIDC_CLIENT_ID: ${OIDC_CLIENT_ID:-}
+      OIDC_CLIENT_SECRET: ${OIDC_CLIENT_SECRET:-}
+      OIDC_REDIRECT_URI: ${OIDC_REDIRECT_URI:-}
+      OIDC_POST_LOGOUT_REDIRECT_URI: ${OIDC_POST_LOGOUT_REDIRECT_URI:-/}
+      SESSION_TOKEN_ENC_KEY: ${SESSION_TOKEN_ENC_KEY:-}
+      OIDC_IDLE_TIMEOUT_SECONDS: ${OIDC_IDLE_TIMEOUT_SECONDS:-1800}
+      OIDC_REFRESH_CHECK_SECONDS: ${OIDC_REFRESH_CHECK_SECONDS:-300}
     secrets: [signer_token, ca_token, totp_enc_key, db_password, admin_password, smtp_pass]
     volumes:
       - api-data:/data

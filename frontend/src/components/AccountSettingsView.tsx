@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { apiJson, type MeResponse } from "../lib/api";
+import { apiJson, clearStepUpToken, getStepUpToken, startOidcStepUp, type MeResponse } from "../lib/api";
 
 interface Props {
   me: MeResponse;
@@ -7,6 +7,8 @@ interface Props {
 }
 
 export function AccountSettingsView({ me, onUpdated }: Props) {
+  const isOidc = me.auth_method === "oidc";
+  const hasStepUp = Boolean(getStepUpToken());
   const [newPin, setNewPin] = useState("");
   const [confirmPin, setConfirmPin] = useState("");
   const [authMethod, setAuthMethod] = useState<"totp" | "recovery">("totp");
@@ -34,17 +36,23 @@ export function AccountSettingsView({ me, onUpdated }: Props) {
       setPinErr("Xác nhận mã PIN không khớp.");
       return;
     }
-    const codeVal = mfaCode.trim();
-    if (!codeVal) {
-      setPinErr("Bắt buộc phải nhập mã TOTP hoặc mã khôi phục.");
-      return;
-    }
-
     const body: Record<string, string> = { new_pin: newPin };
-    if (authMethod === "totp") {
-      body.totp_code = codeVal;
+    if (isOidc) {
+      if (!getStepUpToken()) {
+        setPinErr("Vui lòng xác thực lại MFA mức 2 (step-up) trên IAM trước khi lưu PIN ký.");
+        return;
+      }
     } else {
-      body.recovery_code = codeVal;
+      const codeVal = mfaCode.trim();
+      if (!codeVal) {
+        setPinErr("Bắt buộc phải nhập mã TOTP hoặc mã khôi phục.");
+        return;
+      }
+      if (authMethod === "totp") {
+        body.totp_code = codeVal;
+      } else {
+        body.recovery_code = codeVal;
+      }
     }
 
     setNewPin("");
@@ -56,6 +64,7 @@ export function AccountSettingsView({ me, onUpdated }: Props) {
         method: "POST",
         body: JSON.stringify(body),
       });
+      if (isOidc) clearStepUpToken();
       await onUpdated();
       setPinMsg(me.has_signing_pin ? "Đã đổi mã PIN ký thành công." : "Đã thiết lập mã PIN ký thành công.");
     } catch (ex) {
@@ -166,33 +175,56 @@ export function AccountSettingsView({ me, onUpdated }: Props) {
               data-testid="account-pin-confirm"
             />
           </label>
-          <div className="field">
-            <span>Phương thức xác thực 2FA</span>
-            <select
-              value={authMethod}
-              onChange={(e) => {
-                setAuthMethod(e.target.value as "totp" | "recovery");
-                setMfaCode("");
-              }}
-              data-testid="account-pin-method"
-            >
-              <option value="totp">Mã TOTP (6 chữ số từ ứng dụng)</option>
-              <option value="recovery">Mã khôi phục dự phòng (dùng 1 lần)</option>
-            </select>
-          </div>
-          <label className="field">
-            <span>{authMethod === "totp" ? "Mã TOTP hiện tại" : "Mã khôi phục"}</span>
-            <input
-              type="text"
-              autoComplete="off"
-              value={mfaCode}
-              onChange={(e) => setMfaCode(e.target.value)}
-              placeholder={authMethod === "totp" ? "Nhập 6 chữ số TOTP" : "VD: a1b2c-3d4e5"}
-              required
-              disabled={pinBusy}
-              data-testid="account-pin-mfa"
-            />
-          </label>
+          {isOidc ? (
+            <div className="stack">
+              <div className={hasStepUp ? "alert ok" : "muted"} data-testid="account-pin-stepup-state">
+                {hasStepUp
+                  ? "Đã xác thực step-up LoA2 trên IAM — bạn có thể nhập và lưu mã PIN ký mới."
+                  : "Tài khoản SSO cần xác thực lại MFA mức 2 (step-up) trên IAM trước khi đặt hoặc đổi PIN ký."}
+              </div>
+              {!hasStepUp && (
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={pinBusy}
+                  onClick={() => startOidcStepUp("pin_set")}
+                  data-testid="account-pin-stepup-btn"
+                >
+                  Xác thực MFA mức 2 (IAM)
+                </button>
+              )}
+            </div>
+          ) : (
+            <>
+              <div className="field">
+                <span>Phương thức xác thực 2FA</span>
+                <select
+                  value={authMethod}
+                  onChange={(e) => {
+                    setAuthMethod(e.target.value as "totp" | "recovery");
+                    setMfaCode("");
+                  }}
+                  data-testid="account-pin-method"
+                >
+                  <option value="totp">Mã TOTP (6 chữ số từ ứng dụng)</option>
+                  <option value="recovery">Mã khôi phục dự phòng (dùng 1 lần)</option>
+                </select>
+              </div>
+              <label className="field">
+                <span>{authMethod === "totp" ? "Mã TOTP hiện tại" : "Mã khôi phục"}</span>
+                <input
+                  type="text"
+                  autoComplete="off"
+                  value={mfaCode}
+                  onChange={(e) => setMfaCode(e.target.value)}
+                  placeholder={authMethod === "totp" ? "Nhập 6 chữ số TOTP" : "VD: a1b2c-3d4e5"}
+                  required
+                  disabled={pinBusy}
+                  data-testid="account-pin-mfa"
+                />
+              </label>
+            </>
+          )}
           <button type="submit" className="btn primary" disabled={pinBusy} data-testid="account-pin-submit">
             {pinBusy ? "Đang lưu..." : me.has_signing_pin ? "Đổi mã PIN ký" : "Đặt mã PIN ký"}
           </button>

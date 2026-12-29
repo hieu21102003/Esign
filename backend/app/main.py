@@ -18,6 +18,7 @@ from . import (
     routes_files,
     routes_leave,
     routes_notifications,
+    routes_oidc,
     routes_onboarding,
     routes_wfengine,
     routes_workflow,
@@ -26,6 +27,7 @@ from .cleanup import CleanupThread
 from .config import Settings
 from .leave import seed_leave_types, seed_leave_workflow
 from .models import User, init_db, make_engine, make_session_factory
+from .oidc import OidcClient, OidcTokenCipher
 from .security import RateLimiter, SecretBox, check_password_policy, hash_password
 from .wf_signing import register_w6_handlers
 from .wf_templates import seed_builtin_templates
@@ -95,6 +97,8 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
     app.state.limiter = RateLimiter()
     app.state.box = SecretBox(st.totp_enc_key)
     app.state.clock = time.time  # tiêm được trong test (TOTP)
+    app.state.oidc_client = OidcClient(st, clock=lambda: app.state.clock())
+    app.state.oidc_cipher = OidcTokenCipher(st.session_token_enc_key or st.totp_enc_key)
 
     @app.middleware("http")
     async def guard(request: Request, call_next):
@@ -125,11 +129,12 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
         resp.headers["X-Content-Type-Options"] = "nosniff"
         resp.headers["X-Frame-Options"] = "DENY"
         resp.headers["Referrer-Policy"] = "no-referrer"
-        if path.startswith("/api/"):
+        if path.startswith("/api/") or path.startswith("/auth/"):
             resp.headers["Cache-Control"] = "no-store"
         return resp
 
     app.include_router(routes_auth.router)
+    app.include_router(routes_oidc.router)
     app.include_router(routes_onboarding.router)
     app.include_router(routes_admin.router)
     app.include_router(routes_files.router)

@@ -12,7 +12,8 @@ from sqlalchemy import select
 
 from .audit import audit
 from .deps import Ctx
-from .models import User
+from .models import OidcStepUp, User
+from .oidc import assert_step_up_valid, consume_step_up
 from .security import DUMMY_HASH, check_signing_pin_policy, hash_password, verify_password
 
 _PIN_RE = re.compile(r"^[0-9]{6}$")
@@ -64,9 +65,25 @@ def verify_signing_pin(
     task_id: Optional[int] = None,
     workflow_id: Optional[int] = None,
 ) -> None:
-    """Xác thực PIN ký của user hiện tại trước mọi hành động ký / từ chối / hủy."""
+    """Xác thực PIN ký của user hiện tại trước mọi hành động ký / từ chối / hủy.
+    Với phiên OIDC, bắt buộc có bằng chứng Step-up LoA2 hợp lệ (fail-closed) trước khi kiểm PIN.
+    """
     st = request.app.state.settings
     now_ts, now_dt = now_from_request(request)
+
+    step_up_id: Optional[str] = None
+    step_up_meta: Optional[dict] = None
+    if ctx.sess.auth_method == "oidc":
+        step_up_row = assert_step_up_valid(db, request, ctx, action=action)
+        step_up_id = step_up_row.id
+        step_up_meta = {
+            "action": action,
+            "step_up_id": step_up_row.id,
+            "iss": ctx.sess.oidc_issuer,
+            "sub": ctx.sess.oidc_sub,
+            "acr": step_up_row.verified_acr,
+            "auth_time": step_up_row.verified_auth_time,
+        }
 
     with _pin_lock(ctx.user.id):
         db.rollback()
@@ -171,6 +188,15 @@ def verify_signing_pin(
         u.pin_failed_attempts = 0
         u.pin_fail_times_json = "[]"
         u.pin_locked_until = None
+        if step_up_id is not None:
+            su = db.get(OidcStepUp, step_up_id)
+            if su is not None:
+                consume_step_up(db, su, now_dt)
+            audit(
+                db, ctx.ip, "step_up_consumed", user=u,
+                document_id=document_id, file_id=file_id, task_id=task_id, workflow_id=workflow_id,
+                detail=f"action={action}", metadata=step_up_meta, commit=False,
+            )
         audit(
             db, ctx.ip, "pin_verify_ok", user=u,
             document_id=document_id, file_id=file_id, task_id=task_id, workflow_id=workflow_id,

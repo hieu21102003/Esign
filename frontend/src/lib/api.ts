@@ -5,9 +5,22 @@
  */
 
 let csrfToken = "";
+let stepUpToken = "";
 
 export function setCsrfToken(tok: string): void {
   csrfToken = tok || "";
+}
+
+export function setStepUpToken(tok: string): void {
+  stepUpToken = tok || "";
+}
+
+export function getStepUpToken(): string {
+  return stepUpToken;
+}
+
+export function clearStepUpToken(): void {
+  stepUpToken = "";
 }
 
 export interface ApiErrorMeta {
@@ -16,6 +29,8 @@ export interface ApiErrorMeta {
   retryAfter?: number;
   onboardingRequired?: boolean;
   onboardingOtpRequired?: boolean;
+  stepUpRequired?: boolean;
+  stepUpAction?: string;
   details?: unknown;
 }
 
@@ -26,6 +41,8 @@ export class ApiError extends Error {
   retryAfter?: number;
   onboardingRequired?: boolean;
   onboardingOtpRequired?: boolean;
+  stepUpRequired?: boolean;
+  stepUpAction?: string;
   details?: unknown;
   constructor(status: number, message: string, meta: ApiErrorMeta = {}) {
     super(message);
@@ -35,6 +52,8 @@ export class ApiError extends Error {
     this.retryAfter = meta.retryAfter;
     this.onboardingRequired = meta.onboardingRequired;
     this.onboardingOtpRequired = meta.onboardingOtpRequired;
+    this.stepUpRequired = meta.stepUpRequired;
+    this.stepUpAction = meta.stepUpAction;
     this.details = meta.details;
   }
 }
@@ -44,6 +63,9 @@ async function request(path: string, init: RequestInit = {}): Promise<Response> 
   const headers = new Headers(init.headers || {});
   if (!["GET", "HEAD", "OPTIONS"].includes(method) && csrfToken) {
     headers.set("X-CSRF-Token", csrfToken);
+  }
+  if (!["GET", "HEAD", "OPTIONS"].includes(method) && stepUpToken && !headers.has("X-Step-Up-Token")) {
+    headers.set("X-Step-Up-Token", stepUpToken);
   }
   const res = await fetch(path, {
     ...init,
@@ -74,12 +96,16 @@ async function request(path: string, init: RequestInit = {}): Promise<Response> 
     const retryAfter = raRaw !== null && /^\d+$/.test(raRaw) ? Number(raRaw) : undefined;
     const onboardingRequired = res.headers.get("X-Onboarding-Required") === "1";
     const onboardingOtpRequired = res.headers.get("X-Onboarding-Otp-Required") === "1";
+    const stepUpRequired = res.headers.get("X-Step-Up-Required") === "1";
+    const stepUpAction = res.headers.get("X-Step-Up-Action") || undefined;
     throw new ApiError(res.status, msg, {
       pinError,
       pinRemaining,
       retryAfter,
       onboardingRequired,
       onboardingOtpRequired,
+      stepUpRequired,
+      stepUpAction,
       details,
     });
   }
@@ -100,6 +126,19 @@ export async function apiBytes(path: string): Promise<Uint8Array> {
   return new Uint8Array(await res.arrayBuffer());
 }
 
+export async function startOidcStepUp(
+  action: "sign" | "reject" | "cancel" | "pin_set" | "onboarding_terms" | "onboarding_pin",
+  returnTo?: string,
+  targetRef?: string,
+): Promise<void> {
+  const dest = returnTo || `${window.location.pathname}${window.location.search}`;
+  const res = await apiJson<{ step_up_id: string; start_url: string }>("/api/auth/step-up/start", {
+    method: "POST",
+    body: JSON.stringify({ action, return_to: dest, target_ref: targetRef }),
+  });
+  window.location.assign(res.start_url);
+}
+
 export interface MeResponse {
   id: number;
   username: string;
@@ -113,6 +152,10 @@ export interface MeResponse {
   role: "admin" | "user";
   mfa_verified: boolean;
   totp_enrolled: boolean;
+  auth_method?: "local" | "oidc";
+  oidc_enabled?: boolean;
+  has_oidc_identity?: boolean;
+  iam_reachable?: boolean;
   csrf_token: string;
   onboarding_completed: boolean;
   onboarding_required: boolean;
@@ -146,7 +189,8 @@ export interface OnboardingStatus {
   terms_sha256: string;
   accepted_terms_version: string | null;
   terms_accepted: boolean;
-  otp_method: "totp" | "email_otp" | "none";
+  otp_method: "totp" | "email_otp" | "oidc_step_up" | "none";
+  auth_method?: "local" | "oidc";
   smtp_available: boolean;
   has_signature_image: boolean;
   signature_image_file_id: string | null;
